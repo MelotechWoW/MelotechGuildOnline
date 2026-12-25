@@ -1,0 +1,10 @@
+## Interface: 16001
+## Title: Melotech: Guild Online
+## Author: Melotech
+## Version: 0.2.0
+## SavedVariables: MelotechGuildOnlineDB
+## IconTexture: Interface\AddOns\MelotechGuildOnline\MelotechSmall.tga
+
+Actions.lua
+Roster.lua
+MelotechGuildOnline.lua

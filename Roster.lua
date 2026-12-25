@@ -1,0 +1,404 @@
+local _, ns = ...
+
+local function clean(value)
+    if issecretvalue(value) or type(value) ~= "string" then return "" end
+    return (value:gsub("[\r\n]+", " "):gsub("|", "||"))
+end
+
+local function compare(a, b)
+    if a.inParty ~= b.inParty then return a.inParty end
+    if a.inParty and a.partyOrder ~= b.partyOrder then return a.partyOrder < b.partyOrder end
+    if a.level ~= b.level then return (a.level or 0) > (b.level or 0) end
+    return a.sortName < b.sortName
+end
+
+function ns.CreateRoster(appearance)
+    local frame = CreateFrame("Frame", nil, UIParent, "BackdropTemplate")
+    frame:Hide()
+    local module = { frame = frame, db = appearance, indices = {} }
+    frame:SetMovable(true)
+    frame:SetClampedToScreen(true)
+    frame:EnableMouse(true)
+    frame:RegisterForDrag("LeftButton")
+    frame:SetBackdrop({
+        bgFile = [[Interface\Buttons\WHITE8X8]],
+        edgeFile = [[Interface\Tooltips\UI-Tooltip-Border]],
+        edgeSize = 9, insets = { left = 3, right = 3, top = 3, bottom = 3 },
+    })
+    frame:SetBackdropBorderColor(.55, .48, .36)
+    local anchors = { "TOPLEFT", "TOPRIGHT", "BOTTOMLEFT", "BOTTOMRIGHT" }
+    local function place()
+        local anchor = anchors[appearance.previousCorner] or anchors[appearance.growFrom]
+        local x = anchor:find("LEFT") and 30 or -30
+        local y = anchor:find("BOTTOM") and 100 or -100
+        frame:ClearAllPoints()
+        frame:SetPoint(anchor, UIParent, anchor, appearance.x or x, appearance.y or y)
+    end
+    local function savePosition()
+        local anchor = anchors[appearance.growFrom]
+        appearance.x = anchor:find("LEFT") and (frame:GetLeft() - UIParent:GetLeft())
+            or (frame:GetRight() - UIParent:GetRight())
+        appearance.y = anchor:find("BOTTOM") and (frame:GetBottom() - UIParent:GetBottom())
+            or (frame:GetTop() - UIParent:GetTop())
+        appearance.previousCorner = nil
+        place()
+    end
+    local moving
+    local function startDrag()
+        if InCombatLockdown() then return end
+        moving = true
+        frame:StartMoving()
+    end
+    local function stopDrag()
+        if not moving then return end
+        moving = nil
+        frame:StopMovingOrSizing()
+        savePosition()
+    end
+    frame:SetScript("OnDragStart", startDrag)
+    frame:SetScript("OnDragStop", stopDrag)
+    local status
+    local heading = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+
+    local partyBackground = frame:CreateTexture(nil, "BACKGROUND")
+    partyBackground:SetColorTexture(.24,.16,.07,.72)
+    partyBackground:Hide()
+    local partyRule = frame:CreateTexture(nil, "BORDER")
+    partyRule:SetColorTexture(.67,.49,.25,1)
+    partyRule:SetHeight(1)
+    partyRule:Hide()
+    module.partyBackground,module.partyRule=partyBackground,partyRule
+
+    local members = {}
+    local rows = {}
+    module.rows = rows
+    local offset = 0
+    local maxRows = 10
+
+    local function CreateRow()
+        local row = CreateFrame("Button", nil, frame)
+        row:RegisterForClicks("LeftButtonUp","RightButtonUp")
+        row:SetHighlightTexture([[Interface\QuestFrame\UI-QuestTitleHighlight]])
+        row.contextHighlight=row:CreateTexture(nil,"BACKGROUND")
+        row.contextHighlight:SetAllPoints(); row.contextHighlight:SetColorTexture(.46,.31,.11,.55); row.contextHighlight:Hide()
+        row.contextMark=row:CreateTexture(nil,"BORDER")
+        row.contextMark:SetWidth(2); row.contextMark:SetPoint("TOPLEFT",-4,0); row.contextMark:SetPoint("BOTTOMLEFT",-4,0)
+        row.contextMark:SetColorTexture(.95,.72,.30,1); row.contextMark:Hide()
+        row:SetScript("OnClick",function(self,button)
+            module.actions.Select(self)
+        end)
+        row:RegisterForDrag("LeftButton")
+        row:SetScript("OnDragStart",startDrag)
+        row:SetScript("OnDragStop",stopDrag)
+        row.name = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+        row.name:SetJustifyH("LEFT")
+        row.name:SetWordWrap(false)
+
+        row.icon = row:CreateTexture(nil, "ARTWORK")
+        row.icon:SetTexture([[Interface\Glues\CharacterCreate\UI-CharacterCreate-Classes]])
+        row.icon:SetPoint("LEFT")
+        row.name:SetPoint("LEFT", row.icon, "RIGHT", 7, 0)
+        row.note = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+        row.note:SetTextColor(0.55, 0.55, 0.55)
+        row.note:SetWordWrap(false)
+        row.note:SetJustifyH("LEFT")
+        row.note:SetPoint("LEFT", row.name, "RIGHT", 7, 0)
+        row.publicNote = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+        row.publicNote:SetTextColor(0.55, 0.55, 0.55)
+        row.publicNote:SetWordWrap(false)
+        row.publicNote:SetJustifyH("LEFT")
+        row.level = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+        row.level:SetPoint("RIGHT")
+        row.level:SetJustifyH("RIGHT")
+        return row
+    end
+
+    local function RenderRoster()
+        module.actions.BeforeRender()
+        local streaming=appearance.streamerMode
+        local showNotes=appearance.showNotes and not streaming
+        local showOfficerNotes=appearance.showOfficerNotes and not streaming
+        local count = #members
+        local visible = math.min(count, maxRows)
+        offset = Clamp(offset, 0, math.max(0, count - maxRows))
+        heading:SetText(status or count > maxRows
+            and ("%d online  (%d-%d)"):format(count, offset + 1, offset + visible)
+            or ("%d online"):format(count))
+
+        local rowHeight = appearance.fontSize + 8
+        local contentHeight = 32 + visible * rowHeight
+        local panelHeight = math.max(appearance.boxHeight, contentHeight)
+        local topPadding = appearance.growFrom >= 3 and panelHeight - contentHeight or 0
+        heading:ClearAllPoints()
+        heading:SetPoint("TOPLEFT", frame, "TOPLEFT", 10, -8 - topPadding)
+
+        local width = heading:GetStringWidth()
+        local widestDetails, widestLevel = 0, 0
+        local widestName, widestNote, widestOfficerNote = 0, 0, 0
+        local firstPartyRow, lastPartyRow, lastPartyIndex
+        for index = 1, visible do
+            local member = members[offset + index]
+            local row = rows[index] or CreateRow()
+            rows[index] = row
+            row.member=member
+            local fontFile, _, flags = GameFontHighlight:GetFont()
+            row.name:SetFont(fontFile, appearance.fontSize, flags)
+            row.note:SetFont(fontFile, appearance.fontSize, flags)
+            row.publicNote:SetFont(fontFile, appearance.fontSize, flags)
+            row.level:SetFont(fontFile, appearance.fontSize, flags)
+            row.level:SetText(member.level or "")
+            row.level:SetPoint("RIGHT", row, "RIGHT", 0, 0)
+            if member.inParty then
+                firstPartyRow = firstPartyRow or row
+                lastPartyRow = row
+                lastPartyIndex = offset + index
+            end
+            widestLevel = math.max(widestLevel, row.level:GetStringWidth())
+            row.name:SetText((streaming or appearance.showFullNames) and member.fullName or member.name)
+            row.note:SetText(showOfficerNotes and member.note or "")
+            row.publicNote:SetText(showNotes and member.publicNote or "")
+            local officerWidth = showOfficerNotes and member.note ~= "" and math.min(math.ceil(row.note:GetUnboundedStringWidth()), 360) or 0
+            local noteWidth = showNotes and member.publicNote ~= "" and math.min(math.ceil(row.publicNote:GetUnboundedStringWidth()), 360) or 0
+            row.note:SetShown(officerWidth > 0)
+            row.publicNote:SetShown(noteWidth > 0)
+            widestName = math.max(widestName, math.ceil(row.name:GetUnboundedStringWidth()))
+            widestNote = math.max(widestNote, noteWidth)
+            widestOfficerNote = math.max(widestOfficerNote, officerWidth)
+            local coords = member.classFile and CLASS_ICON_TCOORDS[member.classFile]
+            local iconSize = appearance.fontSize + 2
+            row.icon:SetSize(iconSize, iconSize)
+            if coords then
+                row.icon:SetTexCoord(unpack(coords))
+            end
+            row.icon:SetShown(coords ~= nil)
+
+            row:SetHeight(rowHeight)
+            row:ClearAllPoints()
+            row:SetPoint("TOPLEFT", frame, "TOPLEFT", 10, -25 - topPadding - (index - 1) * rowHeight)
+            row:Show()
+        end
+        for index = visible + 1, #rows do
+            rows[index].member=nil
+            rows[index]:Hide()
+        end
+
+        widestDetails = appearance.fontSize + 2 + 7 + widestName
+        local noteX = widestDetails + 7
+        if widestNote > 0 then widestDetails = widestDetails + 7 + widestNote end
+        local officerX = widestDetails + 7
+        if widestOfficerNote > 0 then widestDetails = widestDetails + 7 + widestOfficerNote end
+        if widestLevel > 0 then
+            widestDetails = widestDetails + 16 + widestLevel
+        end
+        width = math.max(width, widestDetails)
+        local panelWidth = math.max(appearance.boxWidth, math.ceil(width) + 20)
+        frame:SetSize(panelWidth, panelHeight)
+        for index = 1, visible do
+            local row = rows[index]
+            row:SetWidth(panelWidth - 20)
+            row.name:SetWidth(math.max(1, widestName))
+            row.publicNote:ClearAllPoints(); row.publicNote:SetPoint("LEFT",row,"LEFT",noteX,0)
+            row.publicNote:SetWidth(math.max(1,widestNote))
+            row.note:ClearAllPoints(); row.note:SetPoint("LEFT",row,"LEFT",officerX,0)
+            row.note:SetWidth(math.max(1,widestOfficerNote))
+        end
+        partyBackground:ClearAllPoints()
+        partyRule:ClearAllPoints()
+        if firstPartyRow then
+            partyBackground:SetPoint("TOPLEFT", firstPartyRow, "TOPLEFT", -4, 0)
+            partyBackground:SetPoint("BOTTOMRIGHT", lastPartyRow, "BOTTOMRIGHT", 4, 0)
+            partyRule:SetPoint("BOTTOMLEFT", lastPartyRow, "BOTTOMLEFT", -4, 0)
+            partyRule:SetPoint("BOTTOMRIGHT", lastPartyRow, "BOTTOMRIGHT", 4, 0)
+        end
+        partyBackground:SetShown(firstPartyRow ~= nil)
+        local nextMember=lastPartyIndex and members[lastPartyIndex+1]
+        partyRule:SetShown(firstPartyRow ~= nil and not (nextMember and nextMember.inParty))
+        frame:EnableMouseWheel(count > maxRows)
+        module.actions.Refresh()
+    end
+
+    local function GetPartyGUIDs()
+        local guids = {}
+        if IsInGroup() and not IsInRaid() then
+            local playerGUID = UnitGUID("player")
+            if not issecretvalue(playerGUID) and playerGUID then
+                guids[playerGUID] = 0
+            end
+            for index = 1, GetNumSubgroupMembers() do
+                local guid = UnitGUID("party" .. index)
+                if not issecretvalue(guid) and guid then
+                    guids[guid] = index
+                end
+            end
+        end
+        return guids
+    end
+
+    local pending, retry, resetOffset
+    local nextRequest = 0
+    local function request()
+        if not appearance.enabled or not IsInGuild() then return end
+        local now = GetTime()
+        if now >= nextRequest then
+            nextRequest = now + 10
+            C_GuildInfo.GuildRoster()
+        end
+    end
+    local cache, spare, nextIndices = {}, {}, {}
+    local function clearRoster(message)
+        wipe(cache)
+        wipe(spare)
+        wipe(module.indices)
+        wipe(nextIndices)
+        wipe(members)
+        status, offset = message, 0
+        RenderRoster()
+    end
+
+    local incomplete
+    local function update(force)
+        if not IsInGuild() then
+            if retry then retry:Cancel(); retry = nil end
+            clearRoster("Not in a guild")
+            return
+        end
+        incomplete = false
+        local total = GetNumGuildMembers()
+        if issecretvalue(total) or type(total) ~= "number" or total == 0 then
+            if #members == 0 then clearRoster("Loading guild roster...") end
+            if not retry then
+                retry = C_Timer.NewTimer(10, function()
+                    retry = nil
+                    request()
+                    update(false)
+                end)
+            end
+            return
+        end
+        if retry then retry:Cancel(); retry = nil end
+        local canView = C_GuildInfo.CanViewOfficerNote or CanViewOfficerNote
+        local officerAccess = not appearance.streamerMode and canView and canView()
+        local party = GetPartyGUIDs()
+        local count, partyCount, changed = 0, 0, force or status ~= nil
+        wipe(spare)
+        wipe(nextIndices)
+        for i = 1, total do
+            local name, _, _, level, _, _, public, officer, online, _, class,
+                _, _, mobile, _, _, guid = GetGuildRosterInfo(i)
+            if issecretvalue(name) or issecretvalue(online) then
+                incomplete = true
+                if not officerAccess and appearance.showOfficerNotes then clearRoster("Loading guild roster...") end
+                return
+            end
+            if type(name) == "string" and online and (issecretvalue(mobile) or not mobile) then
+                if issecretvalue(guid) then guid = nil end
+                if issecretvalue(level) then level = nil end
+                if issecretvalue(class) then class = nil end
+                if appearance.streamerMode or not appearance.showNotes or issecretvalue(public) then public = nil end
+                if not officerAccess or not appearance.showOfficerNotes or issecretvalue(officer) then officer = nil end
+                local order = guid and party[guid]
+                count = count + 1
+                if order then partyCount = partyCount + 1 end
+                local member = cache[name]
+                if not member or member.guid ~= guid or member.level ~= level or member.classFile ~= class
+                    or member.partyOrder ~= order or member.rawPublic ~= public or member.rawOfficer ~= officer then
+                    changed = true
+                    member = {
+                        actionName = name, fullName = clean(name), sortName = name:lower(),
+                        name = clean(name:match("^[^%s%-]+") or name),
+                        guid = guid, level = level, classFile = class, partyOrder = order,
+                        rawPublic = public, rawOfficer = officer, publicNote = clean(public), note = clean(officer),
+                    }
+                end
+                spare[name] = member
+                nextIndices[name] = i
+            end
+        end
+        cache, spare = spare, cache
+        module.indices, nextIndices = nextIndices, module.indices
+        wipe(spare)
+        if not changed and count == #members then
+            module.actions.RefreshOpen()
+            return
+        end
+        status = nil
+        wipe(members)
+        for _, member in pairs(cache) do
+            member.inParty = partyCount >= 2 and member.partyOrder ~= nil
+            members[#members + 1] = member
+        end
+        table.sort(members, compare)
+        RenderRoster()
+    end
+
+    frame:SetScript("OnMouseWheel", function(_, delta)
+        offset = offset + (delta > 0 and -1 or 1)
+        RenderRoster()
+    end)
+
+    ns.SetupGuildActions(module)
+    function module.Style(key)
+        frame:SetBackdropColor(.04, .035, .025, 1 - appearance.transparency / 100)
+        if key == "growFrom" then savePosition() end
+        if key == "showNotes" or key == "showOfficerNotes" or key == "streamerMode" then
+            clearRoster("Loading guild roster...")
+            update(true)
+        else
+            RenderRoster()
+        end
+    end
+
+    local function flush()
+        pending = nil
+        update(resetOffset)
+        resetOffset = false
+    end
+    local function onEvent(_, event)
+        if event == "PLAYER_REGEN_DISABLED" or event == "PLAYER_REGEN_ENABLED" then
+            module.actions.Combat(event == "PLAYER_REGEN_DISABLED")
+            if event == "PLAYER_REGEN_ENABLED" and incomplete then update(true) end
+            return
+        end
+        if event == "PLAYER_GUILD_UPDATE" or event == "PLAYER_ENTERING_WORLD" then
+            if event == "PLAYER_GUILD_UPDATE" then clearRoster("Loading guild roster...") end
+            request()
+        elseif event == "GROUP_ROSTER_UPDATE" then
+            offset, resetOffset = 0, true
+        end
+        if not pending then pending = C_Timer.NewTimer(.08, flush) end
+    end
+
+    function module.Start()
+        if type(appearance.x) ~= "number" or type(appearance.y) ~= "number" then
+            appearance.x, appearance.y = nil, nil
+        end
+        place()
+        status = "Loading guild roster..."
+        module.Style()
+        frame:Show()
+        frame:SetScript("OnEvent", onEvent)
+        for _, event in ipairs({
+            "PLAYER_ENTERING_WORLD", "PLAYER_GUILD_UPDATE", "GUILD_ROSTER_UPDATE",
+            "GROUP_ROSTER_UPDATE", "CLUB_MEMBER_UPDATED", "CLUB_MEMBER_PRESENCE_UPDATED",
+            "CLUB_MEMBER_ADDED", "CLUB_MEMBER_REMOVED", "CLUB_MEMBER_ROLE_UPDATED",
+            "CLUB_MEMBERS_UPDATED", "CLUB_ADDED", "CLUB_REMOVED",
+            "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED",
+        }) do frame:RegisterEvent(event) end
+        request()
+        update(true)
+        if appearance.previousCorner then savePosition() end
+    end
+
+    function module.Stop()
+        stopDrag()
+        frame:UnregisterAllEvents()
+        resetOffset, incomplete = false, false
+        frame:SetScript("OnEvent", nil)
+        if pending then pending:Cancel(); pending = nil end
+        if retry then retry:Cancel(); retry = nil end
+        module.actions.Close()
+        frame:Hide()
+        clearRoster(nil)
+    end
+    return module
+end

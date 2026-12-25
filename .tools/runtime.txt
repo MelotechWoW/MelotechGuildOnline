@@ -1,0 +1,8 @@
+MelotechGuildOnline.toc
+Actions.lua
+Roster.lua
+MelotechGuildOnline.lua
+MelotechSmall.tga
+GuildOnline.tga
+LICENSE
+BRANDING.md

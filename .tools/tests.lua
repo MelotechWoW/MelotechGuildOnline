@@ -1,0 +1,621 @@
+local name = "MelotechGuildOnline"
+local toc = assert(io.open(name .. ".toc"))
+local manifest = toc:read("*a")
+toc:close()
+local version = assert(manifest:match("## Version: ([^%s]+)"))
+assert(manifest:match("## Title: Melotech: Guild Online%s"))
+assert(manifest:match("## SavedVariables: MelotechGuildOnlineDB%s"))
+assert(manifest:find("Actions.lua%s+Roster.lua%s+MelotechGuildOnline.lua"))
+local icon = assert(io.open("MelotechSmall.tga", "rb"))
+assert(icon:seek("end") == 65554)
+icon:close()
+
+local function noop() end
+local function yes() return true end
+local function no() return false end
+local function wipe(t) for k in pairs(t) do t[k] = nil end end
+local frames, timers, settings, checks = {}, {}, {}, {}
+local requests, scans, draws, reads = 0, 0, 0, 0
+local guild, combat, party, gamepad = true, false, false, true
+local active, target, bound, driver, invited
+local data = {
+    {"Ada-Realm", 30}, {"Zed", 60}, {"Bob", 60}, {"Mobile", 70, true}, {"Offline", 70, false, true},
+}
+
+local methods = {}
+for method in ("SetPoint ClearAllPoints SetWidth SetHeight SetSize SetFont SetJustifyH SetTextColor SetWordWrap " ..
+    "SetBackdrop SetBackdropBorderColor SetBackdropColor SetColorTexture SetTexture SetTexCoord SetAllPoints " ..
+    "SetHighlightTexture SetFontString RegisterForClicks RegisterForDrag SetMovable SetClampedToScreen " ..
+    "EnableMouse EnableMouseWheel SetAttribute SetFrameStrata SetToplevel SetClampRectInsets SetEnabled " ..
+    "SetClipsChildren SetFrameLevel SetAlpha SetFromAlpha SetToAlpha SetDuration SetSmoothing SetOffset Play Stop " ..
+    "AddPromptedBinding AddStandardSelectPrompt AddStandardBackPrompt Finalize"):gmatch("%S+") do methods[method] = noop end
+
+local function frame(kind, id, parent)
+    local f = setmetatable({ parent=parent, events={}, scripts={}, shown=true }, {__index=methods})
+    frames[#frames+1] = f
+    return f
+end
+function methods:RegisterEvent(event) self.events[event] = true end
+function methods:UnregisterEvent(event) self.events[event] = nil end
+function methods:UnregisterAllEvents() wipe(self.events) end
+function methods:SetScript(event, fn) assert(event ~= "OnUpdate"); self.scripts[event] = fn end
+function methods:HookScript(event, fn) self:SetScript(event, fn) end
+function methods:GetParent() return self.parent end
+function methods:IsShown() return self.shown end
+function methods:Hide()
+    if not self.shown then return end
+    self.shown = false
+    if self.scripts.OnHide then self.scripts.OnHide(self) end
+end
+function methods:Show() self.shown = true end
+function methods:SetShown(value) if value then self:Show() else self:Hide() end end
+function methods:SetText(value) self.text = value; draws = draws+1 end
+function methods:GetStringWidth() return 40 end
+methods.GetUnboundedStringWidth = methods.GetStringWidth
+function methods:GetStringHeight() return 14 end
+methods.GetHeight = methods.GetStringHeight
+methods.GetFrameLevel = methods.GetStringHeight
+methods.CreateFontString = frame
+methods.CreateTexture = frame
+methods.CreateAnimationGroup = frame
+methods.CreateAnimation = frame
+
+-- Simulate the panel rectangle in UIParent coordinates.
+function methods:SetPoint(anchor, parent, relative, x, y)
+    if parent and type(parent) == "table" and parent.screen then
+        assert(anchor == relative)
+        self.anchor, self.x, self.y = anchor, x, y
+    end
+end
+function methods:SetSize(w, h) self.w, self.h = w, h end
+function methods:GetLeft()
+    if self.screen then return 0 end
+    return self.anchor:find("LEFT") and self.x or 1600 + self.x - self.w
+end
+function methods:GetRight() return self:GetLeft() + self.w end
+function methods:GetBottom()
+    if self.screen then return 0 end
+    return self.anchor:find("BOTTOM") and self.y or 900 + self.y - self.h
+end
+function methods:GetTop() return self:GetBottom() + self.h end
+
+local function fire(event, arg)
+    for i=1,#frames do
+        local f = frames[i]
+        if f.events[event] then f.scripts.OnEvent(f,event,arg) end
+    end
+end
+local function flush()
+    local queue = timers
+    timers = {}
+    for _, t in ipairs(queue) do if not t.cancelled then t.fn() end end
+end
+
+local navigationLinks = 0
+local manager = { shownFrames={}, isUIFocused=false }
+local uninit, failAcquire, otherBinding
+local function rejectInput()
+    error("Unexpected input access", 2)
+end
+for key in ("SetBinding SetBindingClick ClearBindings EnableGamePadButton EnableGamePadStick SetPropagateKeyboardInput SetFocus ClearFocus"):gmatch("%S+") do
+    methods[key]=rejectInput
+end
+local function allowNavigation()
+    assert(active and not combat, "Navigation without focus")
+end
+function manager:FrameShown(f)
+    assert(not active and not combat)
+    active = f
+    self.isUIFocused=true
+    f:FocusGamepad()
+    if failAcquire then error("Injected focus failure") end
+end
+function manager:FrameHidden(f)
+    assert(not combat)
+    if active==f then
+        f:UnfocusGamepad()
+        active, target = nil, nil
+        self.isUIFocused=false
+    end
+end
+local customIcon = [[Interface\AddOns\MelotechGuildOnline\GuildOnline.tga]]
+local texture = assert(io.open("GuildOnline.tga","rb"))
+local header = texture:read(18)
+assert(header:byte(3)==2 and header:byte(13)==32 and header:byte(15)==32 and header:byte(17)==32)
+assert(texture:seek("end")==4114)
+texture:close()
+local macros, macroRow, macroButton = {}, nil, {}
+local writes, messages = 0, 0
+local layout, form = {}
+local tooltip={count=0}
+function tooltip:IsShown() return self.shown end
+function tooltip:GetOwner() return self.owner end
+function tooltip:ClearLines() self.text=nil end
+function tooltip:Show() assert(self.text); self.count=self.count+1 end
+function macroButton.tooltipFunc() assert(not tooltip.text); tooltip.text=macroRow.tooltip() end
+function macroButton:GetText() return self.text end
+function macroButton:SetText(value) self.text=value end
+function layout:AddInitializer(row)
+    assert(not macroRow and row.nativeButton and not row.InitFrame and not row.GetExtent)
+    form[#form+1]="Macro"
+    macroRow=row
+    macroButton:SetText(row.label())
+end
+local function refreshMacro()
+    macroRow.refresh(macroButton)
+end
+local function macroCheck()
+    assert(macroButton.text=="Create Macro" and writes==0)
+    refreshMacro()
+    local function click() macroRow.click(macroButton) end
+    combat=true; click(); combat=false
+    assert(messages==1 and writes==0)
+    tooltip.shown,tooltip.owner,tooltip.text=true,macroButton,macroRow.tooltip()
+    click()
+    assert(writes==1 and macros[1][1]=="Guild Online" and macros[1][2]==777)
+    assert(macros[1][3]=="/melotechguildonline\n" and macroButton.text=="Remove Macro")
+    local removal=macroRow.tooltip()
+    assert(tooltip.count==1 and tooltip.text==removal)
+    tooltip.owner={}
+    assert(removal:find(customIcon,1,true) and removal:find("all characters") and not removal:find("Prefer"))
+    macros[1][2]=nil
+    macros[1][3]="/melotechguildonline\r\n"
+    refreshMacro()
+    assert(macroButton.text=="Remove Macro")
+    macros[1][3]="/melotechguildonline\n/other"
+    refreshMacro()
+    assert(macroButton.text=="Name in Use")
+    assert(tooltip.count==1 and tooltip.text==removal)
+    tooltip.owner,tooltip.shown=macroButton,false
+    macros[1][3]="/melotechguildonline"
+    refreshMacro()
+    assert(tooltip.count==1)
+    macros[2],macros[1]=macros[1],{"Another",12,"/other"}
+    macros[4]={"Guild Online",12345,"/melotechguildonline"}
+    click()
+    assert(writes==1 and macroButton.text=="Name in Use")
+    macros[4]=nil
+    macros[2][3]="/edited"; refreshMacro(); click()
+    assert(writes==1 and macros[2][3]=="/edited")
+    macros[2][3]="/melotechguildonline"; macros[2][2]=99
+    refreshMacro(); click()
+    assert(writes==1)
+    macros[2][2]=12345; refreshMacro()
+    assert(macroButton.text=="Remove Macro")
+    assert(tooltip.count==1)
+    tooltip.shown=true
+    macros[2][2]=nil; refreshMacro()
+    assert(macroButton.text=="Remove Macro")
+    combat=true; click(); combat=false
+    assert(writes==1)
+    click()
+    assert(writes==2 and macros[1][1]=="Another" and not macros[2] and macroButton.text=="Create Macro")
+    assert(tooltip.count==2 and tooltip.text==macroRow.tooltip() and tooltip.text:find("gamepad button"))
+    tooltip.shown=false
+    macros[2]={"Second"}; macros[3]={"Third"}
+    refreshMacro(); click()
+    assert(writes==2 and macroButton.text=="Macros Full")
+    wipe(macros)
+    refreshMacro()
+end
+local category = {}
+local env = {
+    SettingsTooltip=tooltip,
+    Constants={MacroConsts={MAX_ACCOUNT_MACROS=3}},
+    GetFileIDFromPath=function(path)
+        if path==customIcon then return 777 end
+        assert(path=="Interface\\Icons\\INV_Shirt_GuildTabard_01.blp")
+        return 12345
+    end,
+    GetNumMacros=function()
+        local count=0
+        for i=1,3 do if macros[i] then count=count+1 end end
+        return count,macros[4] and 1 or 0
+    end,
+    GetMacroInfo=function(i) return macros[i][1],macros[i][2] end,
+    GetMacroBody=function(i) return macros[i][3] end,
+    CreateMacro=function(label, icon, body, perCharacter)
+        assert(not combat and not perCharacter and not macros[1])
+        writes=writes+1
+        assert(icon==777 and body=="/melotechguildonline")
+        macros[1]={label,icon,body.."\n"}
+        refreshMacro()
+    end,
+    DeleteMacro=function(index)
+        assert(not combat and index==2)
+        writes=writes+1
+        macros[index]=nil
+        refreshMacro()
+    end,
+    UIErrorsFrame={AddMessage=function() messages=messages+1 end},
+    PickupMacro=rejectInput, PickupAction=rejectInput, PlaceAction=rejectInput,
+    CreateSettingsListSectionHeaderInitializer=rejectInput,
+    CreateSettingsButtonInitializer=function(title,label,click,tip,tags,tagID,refresh,event)
+        assert(title=="" and tags==false and tagID==nil and event=="UPDATE_MACROS")
+        local tooltip=tip
+        local tip=tooltip()
+        assert(tip:find("|T"..customIcon..":24:24|t  Guild Online\n\n",1,true)==1)
+        assert(tip:find("gamepad button") and tip:find("\n\n/melotechguildonline$"))
+        return {nativeButton=true,tooltip=tooltip,label=label,click=click,refresh=refresh}
+    end,
+    SettingsListElementMixin={SetSmartNavCursorAnchor=rejectInput},
+    GetBindingAction=rejectInput, SetBinding=rejectInput, SetOverrideBindingClick=rejectInput,
+    ClearOverrideBindings=rejectInput, SetOverrideBinding=rejectInput, GetBindingKey=rejectInput,
+    CreateFrame=frame, UIParent=frame(), UISpecialFrames={}, SlashCmdList={},
+    C_AddOns={GetAddOnMetadata=function(addon, field)
+        assert(addon==name and field=="Version"); reads=reads+1; return version
+    end},
+    Settings={
+        VarType={Boolean="boolean", Number="number"},
+        CreateElementInitializer=rejectInput,
+        RegisterVerticalLayoutCategory=function(title)
+            assert(title=="Melotech Guild Online"); return category, layout
+        end,
+        RegisterVerticalLayoutSubcategory=rejectInput,
+        RegisterAddOnSetting=function(cat, variable, key, db, kind, label, default)
+            assert(macroRow, "Expected the inline shortcut before Grow from")
+            assert(cat==category and variable==name.."_"..key and kind==type(default))
+            local control={label=label,changes=0}
+            function control:SetValueChangedCallback(fn) self.changed=fn end
+            function control.get() return db[key] end
+            function control.set(value)
+                if db[key]==value then return end
+                db[key]=value
+                control.changes=control.changes+1
+                control.changed(control,value)
+            end
+            settings[label]=control
+            return control
+        end,
+        RegisterProxySetting=function(cat, key, kind, label, default, get, set)
+            assert(cat==category and type(default)==kind and key:find(name,1,true)==1)
+            settings[label]={get=get,set=set,label=label}
+            return settings[label]
+        end,
+        CreateCheckbox=function(_, s)
+            if s.label=="Enabled" then
+                assert(not macroRow, "Enabled must precede the macro button")
+            end
+            form[#form+1]=s.label
+            checks[s.label]=true
+        end,
+        CreateDropdown=rejectInput,
+        CreateSliderOptions=function(low, high, step)
+            assert(step==1)
+            return {low=low, high=high, SetLabelFormatter=function(self, _, fn) self.format=fn end}
+        end,
+        CreateSlider=function(_, setting, options)
+            form[#form+1]=setting.label
+            setting.options=options
+        end,
+        RegisterAddOnCategory=function(cat) assert(cat==category) end,
+    },
+    MinimalSliderWithSteppersMixin={Label={Right=1}},
+    GetTime=function() return 1 end,
+    C_Timer={NewTimer=function(_, fn)
+        local t={fn=fn, Cancel=function(self) self.cancelled=true end}
+        timers[#timers+1]=t; return t
+    end},
+    issecretvalue=no, IsInGuild=function() return guild end,
+    GetNumGuildMembers=function() scans=scans+1; return #data end,
+    GetGuildRosterInfo=function(i)
+        local m=data[i]
+        if not m then return end
+        return m[1],nil,nil,m[2],"Mage","Town","Public","Officer",not m[4],nil,"MAGE",
+            nil,nil,m[3],nil,nil,m[1]
+    end,
+    C_GuildInfo={GuildRoster=function() requests=requests+1 end, CanViewOfficerNote=yes},
+    IsInGroup=function() return party end, IsInRaid=no,
+    UnitGUID=function(unit) return unit=="player" and "Ada-Realm" or "Zed" end,
+    GetNumSubgroupMembers=function() return party and 1 or 0 end,
+    C_PartyInfo={CanInvite=yes, InviteUnit=function(member) invited=member end},
+    InCombatLockdown=function() return combat end,
+    CLASS_ICON_TCOORDS={}, GameFontHighlight={GetFont=function() return "font",12,"" end},
+    Clamp=function(n,lo,hi) return math.max(lo,math.min(n,hi)) end, wipe=wipe,
+    InputUtil={RegisterGamepadInit=noop, RegisterGamepadUninit=function(_, fn) uninit=fn end, RegisterForInterfaceTransitions=noop,
+        IsGamepadUIEnabled=function() return gamepad end},
+    GamepadBaseDialogMixin={FocusGamepad=noop,UnfocusGamepad=noop},
+    GamepadSharedUtility={CreatePromptedBindingFooter=frame,CreatePromptedBinding=frame},
+    GamepadMode={FrameControlsManager=manager}, GAMEPAD_FACE_TOP="Y", CONTEXT_ACTION_LABEL_OPTIONS="Options",
+    SmartNavigation={GetActiveFrame=function() return active end,GetCurrentButton=function() return target end,
+        SetTargetButtonForFrame=function(_,f,row) if f==active then target=row end end},
+    SMART_NAV_INPUT_DIRECTION={UP=1,DOWN=2,LEFT=3,RIGHT=4},
+    SmartNavigation_AddJumpNavigationOverride=function() navigationLinks=navigationLinks+1 end, SmartNavigation_ClearJumpNavigationOverridesInDirection=noop,
+    SmartNavigation_RegisterOutgoingDirNavCallback=noop,
+    hooksecurefunc=function(obj,key,fn)
+        local old=obj[key] or noop
+        obj[key]=function(...) old(...); fn(...) end
+    end,
+    SecureHandlerExecute=function(owner,code)
+        assert(not combat and not otherBinding, "Unexpected binding write")
+        if code:find("PAD4") then
+            assert(active and not bound and code:find("MelotechGuildOnlineContextClick"))
+            bound=owner
+        else
+            assert(code:find("ClearBindings") and bound==owner, "Foreign binding clear")
+            bound=false
+        end
+    end,
+    RegisterStateDriver=function() assert(not combat); driver=true end,
+    UnregisterStateDriver=function() assert(not combat); driver=false end,
+}
+
+setmetatable(env,{__index=_G,__newindex=function(t,k,v)
+    assert(k==name.."DB" or k=="SLASH_MELOTECHGUILDONLINE1", "Unexpected global: "..k)
+    rawset(t,k,v)
+end})
+env.UIParent.screen = true
+env.UIParent:SetSize(1600, 900)
+-- Install guards before loading any addon chunk, including cached API references.
+for _, key in ipairs({"GetCurrentButton","GetActiveFrame","SetTargetButtonForFrame"}) do
+    local original = env.SmartNavigation[key]
+    env.SmartNavigation[key] = function(...)
+        allowNavigation()
+        return original(...)
+    end
+end
+local module
+local function boot()
+    macroRow=nil
+    form={}
+    local ns={}
+    for path in manifest:gmatch("([%w]+%.lua)") do
+        setfenv(assert(loadfile(path)),env)(name,ns)
+    end
+    local create=ns.CreateRoster
+    ns.CreateRoster=function(db) module=create(db); return module end
+    fire("ADDON_LOADED","Other")
+    assert(not ns.IsEnabled())
+    fire("ADDON_LOADED",name)
+    assert(checks.Enabled,"Expected one registered checkbox")
+    assert(#form==11 and table.concat(form,",",1,3)=="Enabled,Macro,Font size")
+    assert(ns.version==version and env.SLASH_MELOTECHGUILDONLINE1=="/melotechguildonline")
+    return env.SlashCmdList.MELOTECHGUILDONLINE
+end
+
+local toggle=boot()
+assert(reads==1 and requests==1 and settings.Enabled.get())
+local rows=module.rows
+assert(#rows==3 and rows[1].name.text=="Bob" and rows[3].name.text=="Ada")
+assert(rows[1].note.text=="Officer" and not rows[1].publicNote.shown)
+assert(not active and not bound)
+local before=draws
+for i=1,20 do fire("GUILD_ROSTER_UPDATE") end
+assert(#timers==1)
+flush()
+assert(draws==before and scans==2)
+-- Verify addon callbacks while a native window owns focus. This cannot
+-- simulate Blizzard's protected execution or its internal Back handler.
+local function checkExternalFocus(window)
+    local owner, button = {name=window}, {}
+    manager.isUIFocused=true
+    otherBinding=owner
+    active, target = owner, button
+    local violations=0
+    local function forbidden()
+        violations=violations+1
+        error("Roster touched external gamepad focus")
+    end
+    local restore = {}
+    local function guard(object, keys)
+        for key in keys:gmatch("%S+") do
+            local original = assert(object[key])
+            restore[#restore+1] = function() object[key] = original end
+            object[key] = forbidden
+        end
+    end
+    guard(manager, "FrameShown FrameHidden")
+    local ok, message = pcall(manager.FrameShown,manager,module.frame)
+    assert(not ok and message:find("Roster touched external gamepad focus",1,true))
+    violations=0
+    guard(env.SmartNavigation, "GetCurrentButton GetActiveFrame SetTargetButtonForFrame")
+    guard(env, "SecureHandlerExecute RegisterStateDriver UnregisterStateDriver")
+    guard(env, "SmartNavigation_AddJumpNavigationOverride SmartNavigation_ClearJumpNavigationOverridesInDirection SmartNavigation_RegisterOutgoingDirNavCallback")
+    if window=="Options" and writes==0 then macroCheck() end
+    do
+        local label = "Grow from"
+        local control = settings[label]
+        local original = control.get()
+        local changes = assert(control.changes)
+        local options = assert(control.options, "Expected native slider for "..label)
+        assert(options.low==1 and options.high==4)
+        for i=options.low,options.high do
+            local text=options.format(i)
+            assert(type(text)=="string" and text~="")
+        end
+        fire("GUILD_ROSTER_UPDATE"); flush()
+        assert(control.changes==changes)
+        -- Previewing labels and backing out without a value change.
+        assert(control.get()==original)
+        local previousDraws = draws
+        control.set(original)
+        assert(control.changes==changes)
+        control.set(nil)
+        control.set(0)
+        control.set(options.high+1)
+        assert(draws==previousDraws and control.get()==original)
+        control.set(original==1 and 2 or 1)
+        control.set(original)
+        assert(control.get()==original and active==owner and target==button)
+    end
+    -- A roster refresh can arrive while Options or bags have focus.
+    data[1][2]=31
+    fire("GUILD_ROSTER_UPDATE"); flush()
+    data[1][2]=30
+    fire("GUILD_ROSTER_UPDATE"); flush()
+    assert(violations==0 and active==owner and target==button and not bound and otherBinding==owner)
+    for _, reset in ipairs(restore) do reset() end
+    active, target, otherBinding = nil, nil, nil
+    manager.isUIFocused=false
+end
+for _,window in ipairs({"Options","Bags","Map"}) do
+    manager.isUIFocused=true
+    toggle()
+    assert(not active and not bound and not driver, "Roster took focus from another window")
+    checkExternalFocus(window)
+end
+assert(writes==2)
+local panel = module.frame
+local growth = settings["Grow from"]
+assert(growth.options.high==4)
+assert(growth.get() == 4 and panel.anchor == "BOTTOMRIGHT")
+for i, corner in ipairs({"TOPLEFT", "TOPRIGHT", "BOTTOMLEFT", "BOTTOMRIGHT"}) do
+    local left, bottom = panel:GetLeft(), panel:GetBottom()
+    assert(growth.options.format(i):upper():gsub(" ","")==corner)
+    growth.set(i)
+    assert(panel.anchor == corner and panel:GetLeft() == left and panel:GetBottom() == bottom)
+    local x = corner:find("LEFT") and panel.GetLeft or panel.GetRight
+    local y = corner:find("BOTTOM") and panel.GetBottom or panel.GetTop
+    local fixedX, fixedY = x(panel), y(panel)
+    settings["Minimum width"].set(290)
+    settings["Minimum height"].set(140)
+    assert(panel.w == 290 and panel.h == 140 and x(panel) == fixedX and y(panel) == fixedY)
+    settings["Minimum width"].set(272)
+    settings["Minimum height"].set(57)
+    assert(panel:GetLeft() == left and panel:GetBottom() == bottom)
+end
+party=true
+fire("GROUP_ROSTER_UPDATE"); flush()
+assert(rows[1].member.inParty and rows[1].name.text=="Ada" and rows[2].name.text=="Zed")
+settings["Streamer mode"].set(true)
+assert(rows[1].name.text=="Ada-Realm" and not rows[1].note.shown)
+settings["Streamer mode"].set(false)
+env.C_GuildInfo.CanViewOfficerNote=no
+fire("GUILD_ROSTER_UPDATE"); flush()
+assert(not rows[1].note.shown)
+env.C_GuildInfo.CanViewOfficerNote=yes
+fire("GUILD_ROSTER_UPDATE"); flush()
+assert(rows[1].note.shown)
+assert(navigationLinks==0 and not active and not bound)
+gamepad=false; toggle(); assert(not active)
+gamepad=true; combat=true; toggle(); assert(not active)
+combat=false; toggle()
+assert(navigationLinks>0)
+assert(active==module.frame and target==rows[1] and bound and driver)
+target=rows[2]
+local identity=target.member.actionName
+party=false
+fire("GROUP_ROSTER_UPDATE"); flush()
+assert(target.member.actionName==identity)
+party=true
+fire("GROUP_ROSTER_UPDATE"); flush()
+assert(target.member.actionName==identity)
+active:SmartNavigationCloseHandler()
+assert(not active and not bound and not driver, "Back failed to release focus")
+toggle(); toggle(); assert(not active and not bound)
+-- A browsing session can remain registered under another window.
+for _,window in ipairs({"Options","Bags","Map"}) do
+    toggle()
+    assert(active==panel and bound)
+    panel:UnfocusGamepad()
+    assert(not bound, "Focus loss left a binding")
+    checkExternalFocus(window)
+    active=panel
+    manager.isUIFocused=true
+    panel:FocusGamepad()
+    assert(bound)
+    panel:SmartNavigationCloseHandler()
+    assert(not driver and not active and not bound)
+end
+
+failAcquire=true
+local ok, failure=pcall(toggle)
+assert(not ok and failure:find("Injected focus failure"))
+assert(not active and not bound and not driver)
+failAcquire=false
+toggle()
+gamepad=false
+uninit()
+assert(not active and not bound and not driver)
+gamepad=true
+fire("GUILD_ROSTER_UPDATE"); flush()
+assert(not active and not bound)
+toggle()
+panel:UnfocusGamepad()
+active, target, otherBinding = {}, {}, {}
+local newer, newTarget, newBinding = active, target, otherBinding
+settings.Enabled.set(false)
+assert(active==newer and target==newTarget and otherBinding==newBinding and not driver)
+active, target, otherBinding = nil, nil, nil
+manager.isUIFocused=false
+settings.Enabled.set(true)
+settings.Enabled.set(true)
+
+-- Fail fixtures for input access and incomplete restoration.
+local function mustReject(fn, reason)
+    local passed, message=pcall(fn)
+    assert(not passed and tostring(message):find(reason,1,true), tostring(message))
+end
+mustReject(function() env.GetBindingAction("PAD2") end, "Unexpected input access")
+mustReject(function() env.SetOverrideBindingClick(panel,true,"PAD2","Other") end, "Unexpected input access")
+local function released()
+    assert(not active and not bound and not driver, "Missing restoration")
+end
+toggle()
+mustReject(released,"Missing restoration")
+toggle()
+released()
+toggle()
+active:UnfocusGamepad()
+assert(not bound)
+active:FocusGamepad()
+assert(bound)
+combat=true
+bound=false -- The game clears the secure binding on combat entry.
+fire("PLAYER_REGEN_DISABLED")
+assert(not bound)
+settings.Enabled.set(false)
+assert(not module.frame.shown and not bound)
+combat=false
+fire("PLAYER_REGEN_ENABLED")
+assert(not active and not driver)
+settings.Enabled.set(true)
+module.actions.Select(rows[3])
+local menu=module.memberMenu
+menu:FocusGamepad()
+menu:UnfocusGamepad()
+checkExternalFocus("Options")
+assert(menu.shown)
+menu.view.scripts.OnClick()
+assert(module.memberDetails.shown)
+menu.group.scripts.OnClick()
+assert(invited=="Bob" and not menu.shown)
+module.actions.Select(rows[3])
+data[3][4]=true
+fire("GUILD_ROSTER_UPDATE"); flush()
+assert(not menu.shown and not rows[3].shown)
+invited=nil
+menu.group.scripts.OnClick()
+assert(not invited and not menu.shown)
+for i=1,12 do data[#data+1]={"Member"..i, i} end
+fire("GUILD_ROSTER_UPDATE"); flush()
+assert(#rows==10)
+module.frame.scripts.OnMouseWheel(nil,-1)
+assert(rows[1].name.text=="Zed")
+toggle()
+fire("GUILD_ROSTER_UPDATE")
+local previous=scans
+settings.Enabled.set(false)
+flush(); toggle()
+assert(not active and not bound and not driver and not module.frame.shown and not next(module.frame.events))
+assert(scans==previous)
+toggle=boot()
+assert(not settings.Enabled.get() and scans==previous)
+toggle()
+fire("PLAYER_ENTERING_WORLD"); fire("GUILD_ROSTER_UPDATE"); flush()
+assert(scans==previous and not active)
+guild=false
+settings.Enabled.set(true)
+assert(not module.rows[1])
+settings.Enabled.set(false)
+local saved = env.MelotechGuildOnlineDB
+saved.growFrom, saved.growUp, saved.x, saved.y = nil, false, -250, -200
+boot()
+assert(settings["Grow from"].get() == 2 and saved.growUp == nil)
+settings["Grow from"].set(3)
+settings.Enabled.set(true)
+assert(module.frame.anchor == "BOTTOMLEFT" and module.frame:GetRight() == 1350 and module.frame:GetTop() == 700)
+settings.Enabled.set(false)
+boot()
+assert(settings["Grow from"].get() == 3)
+print("Roster, corner growth, settings, gamepad and member action simulations passed")

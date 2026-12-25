@@ -1,0 +1,11 @@
+# Melotech: Guild Online
+
+A compact online guild roster for WoW Forever. Party members appear first, followed by guild members sorted by level and name. Drag the panel to move it and use the mouse wheel to scroll.
+
+Use **Options > AddOns > Melotech Guild Online** for appearance, notes and visibility. Use the **Grow from** slider to keep one corner fixed as the panel resizes. Bottom right is the default and expands up and to the left. Settings are account-wide. Officer notes are shown by default when permitted. Enable Streamer mode to hide notes in both the roster and member information.
+
+Select **Create Macro** below **Enabled** in Options to add **Guild Online** to your account macros. Bind the macro to a gamepad button to focus the guild panel. **Remove Macro** deletes the matching account macro for all characters. Edited or conflicting macros are left alone.
+
+With gamepad UI active, run `/melotechguildonline` directly or from a macro outside combat to toggle focus. Select a member to open the action menu. Back closes the current view. The panel stays visible after leaving navigation. Turn off Enabled to hide it and stop guild activity.
+
+See [development and installation](AGENTS.md), the [Apache 2.0 license](LICENSE) and [branding terms](BRANDING.md).
