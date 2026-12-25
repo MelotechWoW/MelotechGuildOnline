@@ -4,6 +4,27 @@ local manifest = toc:read("*a")
 toc:close()
 local version = assert(manifest:match("## Version: ([^%s]+)"))
 assert(manifest:match("## Title: Melotech: Guild Online%s"))
+do
+    local function read(path)
+        local file = assert(io.open(path, "rb"))
+        local contents = file:read("*a")
+        file:close()
+        return (contents:gsub("\r\n", "\n"))
+    end
+    assert(manifest:match("## Interface: 16001%s"))
+    assert(version:match("^%d+%.%d+%.%d+$"))
+    local heading = "## "..version.."\n"
+    assert(read("RELEASE.md"):find(heading,1,true)==1, "Release version mismatch")
+    assert(read("CHANGELOG.md"):find("# Changelog\n\n"..heading,1,true)==1, "Changelog version mismatch")
+    local rules=read(".pkgmeta")
+    assert(rules:find("package-as: "..name.."\nmanual-changelog: RELEASE.md\nignore:\n",1,true)==1)
+    for _,path in ipairs({".tools",".github","AGENTS.md","RELEASE.md","CHANGELOG.md","README.md"}) do
+        assert(rules:find("  - "..path.."\n",1,true), "Missing exclusion: "..path)
+    end
+    for path in read(".tools/runtime.txt"):gmatch("[^\n]+") do
+        assert(#read(path)>0 and not rules:find("  - "..path.."\n",1,true), "Missing runtime file: "..path)
+    end
+end
 assert(manifest:match("## SavedVariables: MelotechGuildOnlineDB%s"))
 assert(manifest:find("Actions.lua%s+Roster.lua%s+MelotechGuildOnline.lua"))
 local icon = assert(io.open("MelotechSmall.tga", "rb"))
