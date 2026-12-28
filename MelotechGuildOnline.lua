@@ -206,6 +206,23 @@ local function addMacroButton(category, layout)
     layout:AddInitializer(row)
 end
 
+-- Local textures can get a different negative file ID each session.
+-- Only refresh the exact account shortcut we recorded at creation.
+local function refreshMacroIcon(self, event)
+    self:UnregisterEvent(event)
+    self:SetScript("OnEvent", nil)
+    if not db.enabled or InCombatLockdown() then return end
+    local _, index = macroState()
+    if not index then return end
+    local _, icon = GetMacroInfo(index)
+    if icon ~= db.createdMacroIcon then return end
+    local current = macroTexture()
+    if type(current) ~= "number" or current == icon then return end
+    EditMacro(index, nil, current, nil)
+    local _, applied = GetMacroInfo(index)
+    if applied == current then db.createdMacroIcon = current end
+end
+
 local loader = CreateFrame("Frame")
 loader:RegisterEvent("ADDON_LOADED")
 loader:SetScript("OnEvent", function(self, _, name)
@@ -231,4 +248,8 @@ loader:SetScript("OnEvent", function(self, _, name)
         if db.enabled and roster then roster.actions.Toggle() end
     end
     apply("enabled")
+    if db.enabled and type(db.createdMacroIcon) == "number" and db.createdMacroIcon < 0 then
+        self:SetScript("OnEvent", refreshMacroIcon)
+        self:RegisterEvent("PLAYER_LOGIN")
+    end
 end)

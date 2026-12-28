@@ -262,7 +262,11 @@ local env = {
         local tooltip=tip
         local tip=tooltip()
         assert(tip:find("|T"..customIcon..":24:24|t  Guild Online\n\n",1,true)==1)
-        assert(tip:find("gamepad button") and tip:find("\n\n/melotechguildonline$"))
+        if label()=="Remove Macro" then
+            assert(tip:find("Deletes the Guild Online macro"))
+        else
+            assert(tip:find("gamepad button") and tip:find("\n\n/melotechguildonline$"))
+        end
         return {nativeButton=true,tooltip=tooltip,label=label,click=click,refresh=refresh}
     end,
     SettingsListElementMixin={SetSmartNavCursorAnchor=rejectInput},
@@ -686,3 +690,35 @@ settings.Enabled.set(false)
 boot()
 assert(settings["Grow from"].get() == 3)
 print("Roster, corner growth, settings, gamepad and member action simulations passed")
+-- Replay a saved account shortcut across sessions with changing local texture IDs.
+local repairs, texture = 0, -2333
+env.GetFileIDFromPath=function(path) return path==customIcon and texture or 12345 end
+rawset(env,"EditMacro",function(index,label,icon,body)
+    assert(index==1 and not label and not body and icon==texture and not combat)
+    repairs=repairs+1
+    macros[index][2]=icon
+end)
+local function login()
+    boot()
+    fire("PLAYER_LOGIN")
+    settings.Enabled.set(false)
+end
+saved.createdMacroIcon=-2300
+macros[1]={"Guild Online",-2300,"/melotechguildonline\n"}
+login()
+assert(repairs==0)
+local function enabledLogin()
+    saved.enabled=true
+    login()
+end
+enabledLogin()
+assert(repairs==1 and saved.createdMacroIcon==texture and macros[1][2]==texture)
+enabledLogin()
+texture=-2400
+combat=true; enabledLogin(); combat=false
+macros[1][2]=12345; enabledLogin()
+macros[1][2]=-2333
+macros[4]=macros[1]; enabledLogin(); macros[4]=nil
+macros[1][3]="/wave"; enabledLogin()
+assert(repairs==1 and saved.createdMacroIcon==-2333)
+print("Macro icon restart simulations passed")

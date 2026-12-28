@@ -1,7 +1,7 @@
 ## Interface: 16001
 ## Title: Melotech: Guild Online
 ## Author: Melotech
-## Version: 1.1.0
+## Version: 1.1.1
 ## SavedVariables: MelotechGuildOnlineDB
 ## IconTexture: Interface\AddOns\MelotechGuildOnline\MelotechSmall.tga
 
