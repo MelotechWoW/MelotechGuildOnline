@@ -5,6 +5,8 @@ local function clean(value)
     return (value:gsub("[\r\n]+", " "):gsub("|", "||"))
 end
 
+ns.CleanText = clean
+
 local function compare(a, b)
     if a.inParty ~= b.inParty then return a.inParty end
     if a.inParty and a.partyOrder ~= b.partyOrder then return a.partyOrder < b.partyOrder end
@@ -136,16 +138,20 @@ function ns.CreateRoster(appearance)
         local widestDetails, widestLevel = 0, 0
         local widestName, widestNote, widestOfficerNote = 0, 0, 0
         local firstPartyRow, lastPartyRow, lastPartyIndex
+        local fontFile, _, flags = GameFontHighlight:GetFont()
         for index = 1, visible do
             local member = members[offset + index]
             local row = rows[index] or CreateRow()
             rows[index] = row
             row.member=member
-            local fontFile, _, flags = GameFontHighlight:GetFont()
-            row.name:SetFont(fontFile, appearance.fontSize, flags)
-            row.note:SetFont(fontFile, appearance.fontSize, flags)
-            row.publicNote:SetFont(fontFile, appearance.fontSize, flags)
-            row.level:SetFont(fontFile, appearance.fontSize, flags)
+            -- All four labels share the same font. Check the live row before restyling it.
+            local currentFile, currentSize, currentFlags = row.name:GetFont()
+            if currentFile ~= fontFile or currentSize ~= appearance.fontSize or currentFlags ~= flags then
+                row.name:SetFont(fontFile, appearance.fontSize, flags)
+                row.note:SetFont(fontFile, appearance.fontSize, flags)
+                row.publicNote:SetFont(fontFile, appearance.fontSize, flags)
+                row.level:SetFont(fontFile, appearance.fontSize, flags)
+            end
             row.level:SetText(member.level or "")
             row.level:SetPoint("RIGHT", row, "RIGHT", 0, 0)
             if member.inParty then
@@ -234,7 +240,7 @@ function ns.CreateRoster(appearance)
         return guids
     end
 
-    local pending, retry, resetOffset
+    local pending, retry, resetOffset, guildDirty
     local nextRequest = 0
     local function request()
         if not appearance.enabled or not IsInGuild() then return end
@@ -256,6 +262,36 @@ function ns.CreateRoster(appearance)
     end
 
     local incomplete
+    local function canReadOfficerNotes()
+        local canView = C_GuildInfo.CanViewOfficerNote or CanViewOfficerNote
+        return not appearance.streamerMode and canView and canView() or false
+    end
+
+    -- Party changes affect order and highlighting, not guild membership.
+    local function refreshParty(force)
+        local party = GetPartyGUIDs()
+        local count = 0
+        for _, member in ipairs(members) do
+            local order = member.guid and party[member.guid]
+            if order ~= member.partyOrder then
+                member.partyOrder = order
+                force = true
+            end
+            if order then count = count + 1 end
+        end
+        if not force then
+            -- Leadership can change without changing the party order.
+            module.actions.RefreshOpen()
+            return
+        end
+        for _, member in ipairs(members) do
+            member.inParty = count >= 2 and member.partyOrder ~= nil
+        end
+        table.sort(members, compare)
+        RenderRoster()
+    end
+
+    local lastOfficerAccess
     local function update(force)
         if not IsInGuild() then
             if retry then retry:Cancel(); retry = nil end
@@ -276,10 +312,8 @@ function ns.CreateRoster(appearance)
             return
         end
         if retry then retry:Cancel(); retry = nil end
-        local canView = C_GuildInfo.CanViewOfficerNote or CanViewOfficerNote
-        local officerAccess = not appearance.streamerMode and canView and canView()
-        local party = GetPartyGUIDs()
-        local count, partyCount, changed = 0, 0, force or status ~= nil
+        local officerAccess = canReadOfficerNotes()
+        local count, changed = 0, force or status ~= nil
         wipe(spare)
         wipe(nextIndices)
         for i = 1, total do
@@ -296,17 +330,15 @@ function ns.CreateRoster(appearance)
                 if issecretvalue(class) then class = nil end
                 if appearance.streamerMode or not appearance.showNotes or issecretvalue(public) then public = nil end
                 if not officerAccess or not appearance.showOfficerNotes or issecretvalue(officer) then officer = nil end
-                local order = guid and party[guid]
                 count = count + 1
-                if order then partyCount = partyCount + 1 end
                 local member = cache[name]
                 if not member or member.guid ~= guid or member.level ~= level or member.classFile ~= class
-                    or member.partyOrder ~= order or member.rawPublic ~= public or member.rawOfficer ~= officer then
+                    or member.rawPublic ~= public or member.rawOfficer ~= officer then
                     changed = true
                     member = {
                         actionName = name, fullName = clean(name), sortName = name:lower(),
                         name = clean(name:match("^[^%s%-]+") or name),
-                        guid = guid, level = level, classFile = class, partyOrder = order,
+                        guid = guid, level = level, classFile = class,
                         rawPublic = public, rawOfficer = officer, publicNote = clean(public), note = clean(officer),
                     }
                 end
@@ -314,21 +346,20 @@ function ns.CreateRoster(appearance)
                 nextIndices[name] = i
             end
         end
+        lastOfficerAccess = officerAccess
         cache, spare = spare, cache
         module.indices, nextIndices = nextIndices, module.indices
         wipe(spare)
         if not changed and count == #members then
-            module.actions.RefreshOpen()
+            refreshParty(false)
             return
         end
         status = nil
         wipe(members)
         for _, member in pairs(cache) do
-            member.inParty = partyCount >= 2 and member.partyOrder ~= nil
             members[#members + 1] = member
         end
-        table.sort(members, compare)
-        RenderRoster()
+        refreshParty(true)
     end
 
     frame:SetScript("OnMouseWheel", function(_, delta)
@@ -350,20 +381,33 @@ function ns.CreateRoster(appearance)
 
     local function flush()
         pending = nil
-        update(resetOffset)
-        resetOffset = false
+        local full, reset = guildDirty, resetOffset
+        guildDirty, resetOffset = false, false
+        if full or status or incomplete or retry or not IsInGuild() or canReadOfficerNotes() ~= lastOfficerAccess then
+            update(reset)
+        else
+            refreshParty(reset)
+        end
     end
-    local function onEvent(_, event)
+    local function onEvent(_, event, clubID)
         if event == "PLAYER_REGEN_DISABLED" or event == "PLAYER_REGEN_ENABLED" then
             module.actions.Combat(event == "PLAYER_REGEN_DISABLED")
             if event == "PLAYER_REGEN_ENABLED" and incomplete then update(true) end
             return
         end
+        if event:match("^CLUB_MEMBER") and C_Club and C_Club.GetGuildClubId then
+            local guildID = C_Club.GetGuildClubId()
+            if not issecretvalue(clubID) and not issecretvalue(guildID)
+                and clubID and guildID and clubID ~= guildID then return end
+        end
         if event == "PLAYER_GUILD_UPDATE" or event == "PLAYER_ENTERING_WORLD" then
             if event == "PLAYER_GUILD_UPDATE" then clearRoster("Loading guild roster...") end
             request()
-        elseif event == "GROUP_ROSTER_UPDATE" then
-            offset, resetOffset = 0, true
+        end
+        if event == "GROUP_ROSTER_UPDATE" then
+            if offset ~= 0 then offset, resetOffset = 0, true end
+        else
+            guildDirty = true
         end
         if not pending then pending = C_Timer.NewTimer(.08, flush) end
     end
@@ -392,7 +436,7 @@ function ns.CreateRoster(appearance)
     function module.Stop()
         stopDrag()
         frame:UnregisterAllEvents()
-        resetOffset, incomplete = false, false
+        resetOffset, incomplete, guildDirty = false, false, false
         frame:SetScript("OnEvent", nil)
         if pending then pending:Cancel(); pending = nil end
         if retry then retry:Cancel(); retry = nil end

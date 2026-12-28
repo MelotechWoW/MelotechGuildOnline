@@ -71,6 +71,12 @@ end
 function methods:Show() self.shown = true end
 function methods:SetShown(value) if value then self:Show() else self:Hide() end end
 function methods:SetText(value) self.text = value; draws = draws+1 end
+local fontWrites=0
+function methods:SetFont(file,size,flags)
+    fontWrites=fontWrites+1
+    self.fontFile,self.fontSize,self.fontFlags=file,size,flags
+end
+function methods:GetFont() return self.fontFile,self.fontSize,self.fontFlags end
 function methods:GetStringWidth() return 40 end
 methods.GetUnboundedStringWidth = methods.GetStringWidth
 function methods:GetStringHeight() return 14 end
@@ -325,6 +331,7 @@ local env = {
         return m[1],nil,nil,m[2],"Mage","Town","Public","Officer",not m[4],nil,"MAGE",
             nil,nil,m[3],nil,nil,m[1]
     end,
+    C_Club={GetGuildClubId=function() return 1 end},
     C_GuildInfo={GuildRoster=function() requests=requests+1 end, CanViewOfficerNote=yes},
     IsInGroup=function() return party end, IsInRaid=no,
     UnitGUID=function(unit) return unit=="player" and "Ada-Realm" or "Zed" end,
@@ -383,6 +390,7 @@ local function boot()
     for path in manifest:gmatch("([%w]+%.lua)") do
         setfenv(assert(loadfile(path)),env)(name,ns)
     end
+    assert(ns.CleanText("A\r\nB|C")=="A B||C" and ns.CleanText(nil)=="")
     local create=ns.CreateRoster
     ns.CreateRoster=function(db) module=create(db); return module end
     fire("ADDON_LOADED","Other")
@@ -405,6 +413,34 @@ for i=1,20 do fire("GUILD_ROSTER_UPDATE") end
 assert(#timers==1)
 flush()
 assert(draws==before and scans==2)
+do
+    local initial = scans
+    for _, event in ipairs({"CLUB_MEMBER_PRESENCE_UPDATED", "CLUB_MEMBER_UPDATED", "CLUB_MEMBERS_UPDATED",
+        "CLUB_MEMBER_ADDED", "CLUB_MEMBER_REMOVED", "CLUB_MEMBER_ROLE_UPDATED"}) do
+        fire(event, 2)
+    end
+    assert(#timers==0, "Unrelated community scheduled a guild scan")
+    fire("GROUP_ROSTER_UPDATE"); flush()
+    assert(scans==initial and draws==before, "Unchanged group rebuilt the roster")
+    fire("CLUB_MEMBER_UPDATED", 1); flush()
+    assert(scans==initial+1)
+    env.C_Club.GetGuildClubId=noop
+    fire("CLUB_MEMBER_UPDATED", 2); flush()
+    assert(scans==initial+2)
+    env.C_Club.GetGuildClubId=function() return 1 end
+    party=true
+    fire("GROUP_ROSTER_UPDATE"); fire("GUILD_ROSTER_UPDATE"); flush()
+    assert(scans==initial+3 and rows[1].member.inParty)
+    party=false
+    fire("CLUB_MEMBER_ADDED", 1); fire("GROUP_ROSTER_UPDATE"); flush()
+    assert(scans==initial+4 and not rows[1].member.inParty)
+    party=true
+    fire("GROUP_ROSTER_UPDATE"); flush()
+    assert(scans==initial+4 and rows[1].member.inParty)
+    party=false
+    fire("GROUP_ROSTER_UPDATE"); flush()
+    assert(scans==initial+4 and not rows[1].member.inParty)
+end
 -- Verify addon callbacks while a native window owns focus. This cannot
 -- simulate Blizzard's protected execution or its internal Back handler.
 local function checkExternalFocus(window)
@@ -502,6 +538,8 @@ settings["Streamer mode"].set(true)
 assert(rows[1].name.text=="Ada-Realm" and not rows[1].note.shown)
 settings["Streamer mode"].set(false)
 env.C_GuildInfo.CanViewOfficerNote=no
+fire("GROUP_ROSTER_UPDATE"); flush()
+assert(not rows[1].note.shown)
 fire("GUILD_ROSTER_UPDATE"); flush()
 assert(not rows[1].note.shown)
 env.C_GuildInfo.CanViewOfficerNote=yes
@@ -611,7 +649,15 @@ assert(not invited and not menu.shown)
 for i=1,12 do data[#data+1]={"Member"..i, i} end
 fire("GUILD_ROSTER_UPDATE"); flush()
 assert(#rows==10)
+local previousFonts=fontWrites
 module.frame.scripts.OnMouseWheel(nil,-1)
+assert(fontWrites==previousFonts, "Scrolling reapplied unchanged fonts")
+local fontSize=settings["Font size"]
+local originalSize=fontSize.get()
+fontSize.set(originalSize+1)
+assert(fontWrites==previousFonts+40 and rows[10].level.fontSize==originalSize+1)
+fontSize.set(originalSize)
+assert(rows[1].name.fontSize==originalSize)
 assert(rows[1].name.text=="Zed")
 toggle()
 fire("GUILD_ROSTER_UPDATE")

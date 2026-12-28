@@ -37,10 +37,7 @@ function ns.SetupGuildActions(module)
         contextClick:Hide()
         if not InCombatLockdown() then SecureHandlerExecute(contextInput,[[self:ClearBindings()]]) end
     end
-    local function Text(value)
-        if issecretvalue(value) or type(value)~="string" then return "" end
-        return value:gsub("[\r\n]+"," "):gsub("|","||")
-    end
+    local Text = ns.CleanText
     local function HighlightMember()
         for _,row in ipairs(module.rows) do
             local active=menu and menu:IsShown() and row:IsShown() and row.member and row.member.actionName==menu.memberName
