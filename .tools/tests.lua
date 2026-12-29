@@ -88,7 +88,9 @@ methods.CreateAnimationGroup = frame
 methods.CreateAnimation = frame
 
 -- Simulate the panel rectangle in UIParent coordinates.
+function methods:SetAtlas(atlas) self.atlas=atlas end
 function methods:SetPoint(anchor, parent, relative, x, y)
+    self.point={anchor,parent,relative,x,y}
     if parent and type(parent) == "table" and parent.screen then
         assert(anchor == relative)
         self.anchor, self.x, self.y = anchor, x, y
@@ -164,7 +166,7 @@ function macroButton:GetText() return self.text end
 function macroButton:SetText(value) self.text=value end
 function layout:AddInitializer(row)
     assert(not macroRow and row.nativeButton and not row.InitFrame and not row.GetExtent)
-    form[#form+1]="Macro"
+    form[#form+1]="Macro action"
     macroRow=row
     macroButton:SetText(row.label())
 end
@@ -226,7 +228,16 @@ local function macroCheck()
     refreshMacro()
 end
 local category = {}
+local pages, opened
+local function openPanel(id) opened=id end
+local badge, crest, rim, design = nil, nil, nil, 123
 local env = {
+    SetLargeGuildTabardTextures=function(unit,e,b,r,info)
+        assert(unit=="player" and info.emblemFileID and b.atlas=="communities-guildbanner-background"
+            and r.atlas=="communities-guildbanner-border")
+        badge,crest,rim=b,e,r
+    end,
+    GameFontRed={}, ADDON_DISABLED="Disabled",
     SettingsTooltip=tooltip,
     Constants={MacroConsts={MAX_ACCOUNT_MACROS=3}},
     GetFileIDFromPath=function(path)
@@ -257,8 +268,16 @@ local env = {
     UIErrorsFrame={AddMessage=function() messages=messages+1 end},
     PickupMacro=rejectInput, PickupAction=rejectInput, PlaceAction=rejectInput,
     CreateSettingsListSectionHeaderInitializer=rejectInput,
+    C_SettingsUtil={OpenSettingsPanel=openPanel},
+    securecallfunction=function(fn,id) assert(fn==openPanel); fn(id) end,
+    CreateSecureDelegate=function(fn) return fn end,
     CreateSettingsButtonInitializer=function(title,label,click,tip,tags,tagID,refresh,event)
-        assert(title=="" and tags==false and tagID==nil and event=="UPDATE_MACROS")
+        if label=="Open" then
+            assert(label=="Open" and tags==false)
+            return {title=title,click=click}
+        end
+        assert(title=="")
+        assert(tags==false and tagID==nil and event=="UPDATE_MACROS")
         local tooltip=tip
         local tip=tooltip()
         assert(tip:find("|T"..customIcon..":24:24|t  Guild Online\n\n",1,true)==1)
@@ -278,14 +297,40 @@ local env = {
     end},
     Settings={
         VarType={Boolean="boolean", Number="number"},
-        CreateElementInitializer=rejectInput,
+        CreateElementInitializer=function(template)
+            assert(template=="SettingsAddOnDisabledLabelTemplate")
+            return {help=true}
+        end,
         RegisterVerticalLayoutCategory=function(title)
             assert(title=="Melotech Guild Online"); return category, layout
         end,
-        RegisterVerticalLayoutSubcategory=rejectInput,
+        RegisterVerticalLayoutSubcategory=function(parent,title)
+            assert(parent==category and not pages[title])
+            local page={GetID=function() return title end}
+            pages[title]=page
+            return page
+        end,
+        RegisterInitializer=function(cat,row)
+            if cat==pages.Macro and row.help then
+                assert(macroRow and not row.click)
+                local text={}
+                function text:SetFontObject(font) self.font=font end
+                function text:SetText(value) self.value=value end
+                local label={Text=text}
+                row:InitFrame(label)
+                assert(text.font.GetFont and text.value:find("gamepad button") and text.value:find("guild panel"))
+                row:Resetter(label)
+                assert(text.value=="Disabled")
+                form[#form+1]="Macro help"
+                return
+            end
+            if cat==pages.Macro then return layout:AddInitializer(row) end
+            assert(cat==category and pages[row.title])
+            form[#form+1]=row.title
+            pages[row.title].open=row.click
+        end,
         RegisterAddOnSetting=function(cat, variable, key, db, kind, label, default)
-            assert(macroRow, "Expected the inline shortcut before Grow from")
-            assert(cat==category and variable==name.."_"..key and kind==type(default))
+            assert(cat==pages.Panel and variable==name.."_"..key and kind==type(default))
             local control={label=label,changes=0}
             function control:SetValueChangedCallback(fn) self.changed=fn end
             function control.get() return db[key] end
@@ -299,7 +344,9 @@ local env = {
             return control
         end,
         RegisterProxySetting=function(cat, key, kind, label, default, get, set)
-            assert(cat==category and type(default)==kind and key:find(name,1,true)==1)
+            assert(cat==(label=="Enabled" and category or label=="Font size" and pages.Font
+                or kind=="number" and pages.Panel or (label=="Show guild name" or label=="Show guild tabard"
+                or label=="Show online count") and pages.Header or pages.Members) and type(default)==kind and key:find(name,1,true)==1)
             settings[label]={get=get,set=set,label=label}
             return settings[label]
         end,
@@ -327,16 +374,17 @@ local env = {
         local t={fn=fn, Cancel=function(self) self.cancelled=true end}
         timers[#timers+1]=t; return t
     end},
+    GetGuildInfo=function() return "Test Guild" end,
     issecretvalue=no, IsInGuild=function() return guild end,
     GetNumGuildMembers=function() scans=scans+1; return #data end,
     GetGuildRosterInfo=function(i)
         local m=data[i]
         if not m then return end
-        return m[1],nil,nil,m[2],"Mage","Town","Public","Officer",not m[4],nil,"MAGE",
+        return m[1],nil,nil,m[2],"Mage",m.zone or "Town","Public","Officer",not m[4],nil,"MAGE",
             nil,nil,m[3],nil,nil,m[1]
     end,
     C_Club={GetGuildClubId=function() return 1 end},
-    C_GuildInfo={GuildRoster=function() requests=requests+1 end, CanViewOfficerNote=yes},
+    C_GuildInfo={GetGuildTabardInfo=function() return {emblemFileID=design} end, GuildRoster=function() requests=requests+1 end, CanViewOfficerNote=yes},
     IsInGroup=function() return party end, IsInRaid=no,
     UnitGUID=function(unit) return unit=="player" and "Ada-Realm" or "Zed" end,
     GetNumSubgroupMembers=function() return party and 1 or 0 end,
@@ -390,6 +438,7 @@ local module
 local function boot()
     macroRow=nil
     form={}
+    pages={}
     local ns={}
     for path in manifest:gmatch("([%w]+%.lua)") do
         setfenv(assert(loadfile(path)),env)(name,ns)
@@ -401,7 +450,16 @@ local function boot()
     assert(not ns.IsEnabled())
     fire("ADDON_LOADED",name)
     assert(checks.Enabled,"Expected one registered checkbox")
-    assert(#form==11 and table.concat(form,",",1,3)=="Enabled,Macro,Font size")
+    assert(table.concat(form,",")=="Enabled,Header,Show guild tabard,Show guild name,Show online count,"
+        .."Members,Show full names,Show zone,Show notes,Show officer notes,Streamer mode,"
+        .."Panel,Minimum width,Minimum height,Background transparency (%),Grow from,Font,Font size,Macro,Macro action,Macro help")
+    local previous=combat
+    for title,page in pairs(pages) do
+        opened=nil
+        combat=true; page.open(); assert(not opened)
+        combat=false; page.open(); assert(opened==title)
+    end
+    combat=previous
     assert(ns.version==version and env.SLASH_MELOTECHGUILDONLINE1=="/melotechguildonline")
     return env.SlashCmdList.MELOTECHGUILDONLINE
 end
@@ -517,6 +575,41 @@ for _,window in ipairs({"Options","Bags","Map"}) do
 end
 assert(writes==2)
 local panel = module.frame
+do
+    local show, name=settings["Show guild tabard"],settings["Show guild name"]
+    assert(show.get() and name.get() and badge.shown)
+    local online = settings["Show online count"]
+    assert(online.get() and checks["Show online count"])
+    local count
+    for _, region in ipairs(frames) do
+        if region.text=="Test Guild [3]" then count=region end
+    end
+    assert(count.shown and count.point[2]==badge and count.point[3]=="CENTER")
+    assert(count.point[4]==rows[1].icon.w/2+7 and count.point[5]==2)
+    assert(badge.w==24 and math.abs(badge.h/badge.w-51/52)<0.001)
+    assert(badge.point[4]+badge.w/2==10+rows[1].icon.w/2)
+    local height, initial=panel.h,scans
+    online.set(false); assert(count.text=="Test Guild")
+    name.set(false); assert(not count.shown and badge.shown)
+    show.set(false)
+    assert(panel.h==height-28 and rows[1].point[5]==-7)
+    local rowHeight=settings["Font size"].get()+8
+    assert(panel.h+rows[3].point[5]-rowHeight==7)
+    settings["Minimum height"].set(140)
+    assert(-rows[1].point[5]==panel.h+rows[3].point[5]-rowHeight)
+    settings["Minimum height"].set(57)
+    show.set(true)
+    assert(panel.h==height)
+    online.set(true); assert(count.shown and count.text=="[3]")
+    name.set(true); assert(count.text=="Test Guild [3]")
+    show.set(false)
+    assert(not badge.shown and not crest.shown and not rim.shown and panel.h==height-10)
+    local compactWidth = panel.w
+    design=nil; show.set(true)
+    assert(not badge.shown and panel.h==height-10 and panel.w==compactWidth and count.point[4]==10)
+    show.set(false); design=123; show.set(true)
+    assert(badge.shown and badge.point[1]=="TOPLEFT" and panel.h==height and scans==initial)
+end
 local growth = settings["Grow from"]
 assert(growth.options.high==4)
 assert(growth.get() == 4 and panel.anchor == "BOTTOMRIGHT")
@@ -538,6 +631,22 @@ end
 party=true
 fire("GROUP_ROSTER_UPDATE"); flush()
 assert(rows[1].member.inParty and rows[1].name.text=="Ada" and rows[2].name.text=="Zed")
+do
+    local zone = settings["Show zone"]
+    assert(checks["Show zone"] and not zone.get() and not rows[1].zone.shown)
+    local width = module.frame.w
+    zone.set(true)
+    assert(rows[1].zone.shown and rows[1].zone.text=="Town")
+    for _,m in ipairs(data) do m.zone="Thunder Bluff" end
+    fire("GUILD_ROSTER_UPDATE"); flush()
+    assert(rows[1].zone.text=="Thunder Bluff")
+    for _,m in ipairs(data) do m.zone="" end
+    fire("GUILD_ROSTER_UPDATE"); flush()
+    assert(not rows[1].zone.shown and module.frame.w==width)
+    for _,m in ipairs(data) do m.zone=nil end
+    zone.set(false)
+    assert(not rows[1].zone.shown)
+end
 settings["Streamer mode"].set(true)
 assert(rows[1].name.text=="Ada-Realm" and not rows[1].note.shown)
 settings["Streamer mode"].set(false)
@@ -659,7 +768,8 @@ assert(fontWrites==previousFonts, "Scrolling reapplied unchanged fonts")
 local fontSize=settings["Font size"]
 local originalSize=fontSize.get()
 fontSize.set(originalSize+1)
-assert(fontWrites==previousFonts+40 and rows[10].level.fontSize==originalSize+1)
+assert(badge.point[4]+badge.w/2==10+rows[1].icon.w/2)
+assert(fontWrites==previousFonts+50 and rows[10].level.fontSize==originalSize+1)
 fontSize.set(originalSize)
 assert(rows[1].name.fontSize==originalSize)
 assert(rows[1].name.text=="Zed")
@@ -676,8 +786,9 @@ toggle()
 fire("PLAYER_ENTERING_WORLD"); fire("GUILD_ROSTER_UPDATE"); flush()
 assert(scans==previous and not active)
 guild=false
+badge=nil
 settings.Enabled.set(true)
-assert(not module.rows[1])
+assert(not module.rows[1] and not badge)
 settings.Enabled.set(false)
 local saved = env.MelotechGuildOnlineDB
 saved.growFrom, saved.growUp, saved.x, saved.y = nil, false, -250, -200

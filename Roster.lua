@@ -62,6 +62,40 @@ function ns.CreateRoster(appearance)
     local status
     local heading = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
 
+    heading:SetWordWrap(false)
+    local guildName = ""
+
+    -- Scale the native Communities artwork together, keeping the class icon centerline.
+    local shieldWidth = 24
+    local shieldScale = shieldWidth / 52
+    local shield, emblem, border
+    local function refreshHeader()
+        local name = appearance.showGuildName and IsInGuild() and clean(GetGuildInfo("player")) or ""
+        local changed = name ~= guildName
+        guildName = name
+        local info = appearance.showTabard and IsInGuild() and SetLargeGuildTabardTextures
+            and C_GuildInfo.GetGuildTabardInfo and C_GuildInfo.GetGuildTabardInfo("player")
+        if info and (not info.emblemFileID or info.emblemFileID == 0) then info = nil end
+        if info and not shield then
+            shield = frame:CreateTexture(nil, "ARTWORK")
+            shield:SetAtlas("communities-guildbanner-background")
+            shield:SetSize(shieldWidth, 51 * shieldScale)
+            emblem = frame:CreateTexture(nil, "OVERLAY")
+            emblem:SetSize(36 * shieldScale, 42 * shieldScale)
+            emblem:SetPoint("CENTER", shield, "TOP", 0, -20 * shieldScale)
+            border = frame:CreateTexture(nil, "OVERLAY", nil, 1)
+            border:SetAtlas("communities-guildbanner-border")
+            border:SetAllPoints(shield)
+        end
+        if not shield then return changed end
+        changed = changed or shield:IsShown() ~= (not not info)
+        if info then SetLargeGuildTabardTextures("player", emblem, shield, border, info) end
+        shield:SetShown(not not info)
+        emblem:SetShown(not not info)
+        border:SetShown(not not info)
+        return changed
+    end
+
     local partyBackground = frame:CreateTexture(nil, "BACKGROUND")
     partyBackground:SetColorTexture(.24,.16,.07,.72)
     partyBackground:Hide()
@@ -95,6 +129,12 @@ function ns.CreateRoster(appearance)
         row.name = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
         row.name:SetJustifyH("LEFT")
         row.name:SetWordWrap(false)
+        row.zone = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+        row.zone:SetTextColor(0.55, 0.55, 0.55)
+        row.zone:SetJustifyH("LEFT")
+        row.zone:SetWordWrap(false)
+        row.zone:SetPoint("LEFT", row.name, "RIGHT", 7, 0)
+        row.zone:Hide()
 
         row.icon = row:CreateTexture(nil, "ARTWORK")
         row.icon:SetTexture([[Interface\Glues\CharacterCreate\UI-CharacterCreate-Classes]])
@@ -123,19 +163,36 @@ function ns.CreateRoster(appearance)
         local count = #members
         local visible = math.min(count, maxRows)
         offset = Clamp(offset, 0, math.max(0, count - maxRows))
-        heading:SetText(status or count > maxRows
-            and ("%d online  (%d-%d)"):format(count, offset + 1, offset + visible)
-            or ("%d online"):format(count))
+        local title = status or guildName
+        if not status and appearance.showOnlineCount then
+            title = guildName .. (guildName == "" and "[" or " [") .. count .. "]"
+        end
+        heading:SetText(title)
+        heading:SetShown(title ~= "")
 
         local rowHeight = appearance.fontSize + 8
-        local contentHeight = 32 + visible * rowHeight
+        local hasShield = shield and shield:IsShown()
+        local hasHeader = hasShield or title ~= ""
+        -- Each row already adds 3 units above and below its icon, matching the 10-unit side inset.
+        local headerHeight = hasShield and 35 or (hasHeader and 25 or 7)
+        local contentHeight = headerHeight + 7 + visible * rowHeight
         local panelHeight = math.max(appearance.boxHeight, contentHeight)
-        local topPadding = appearance.growFrom >= 3 and panelHeight - contentHeight or 0
+        local extra = panelHeight - contentHeight
+        local topPadding = not hasHeader and extra / 2 or (appearance.growFrom >= 3 and extra or 0)
+        local iconSize = appearance.fontSize + 2
+        local countInset = hasShield and iconSize + 7 or 0
         heading:ClearAllPoints()
-        heading:SetPoint("TOPLEFT", frame, "TOPLEFT", 10, -8 - topPadding)
-
-        local width = heading:GetStringWidth()
+        if hasShield then
+            shield:ClearAllPoints()
+            shield:SetPoint("TOPLEFT", frame, "TOPLEFT", 10 + (iconSize - shieldWidth) / 2, -7 - topPadding)
+            -- Align the text with the visual center of the shield above its pointed tip.
+            heading:SetPoint("LEFT", shield, "CENTER", iconSize / 2 + 7, 2)
+        else
+            heading:SetPoint("LEFT", frame, "TOPLEFT", 10, -15 - topPadding)
+        end
+        local width = hasHeader and heading:GetStringWidth() + countInset or 0
         local widestDetails, widestLevel = 0, 0
+        local widestZone = 0
         local widestName, widestNote, widestOfficerNote = 0, 0, 0
         local firstPartyRow, lastPartyRow, lastPartyIndex
         local fontFile, _, flags = GameFontHighlight:GetFont()
@@ -144,10 +201,11 @@ function ns.CreateRoster(appearance)
             local row = rows[index] or CreateRow()
             rows[index] = row
             row.member=member
-            -- All four labels share the same font. Check the live row before restyling it.
+            -- All labels share the same font. Check the live row before restyling it.
             local currentFile, currentSize, currentFlags = row.name:GetFont()
             if currentFile ~= fontFile or currentSize ~= appearance.fontSize or currentFlags ~= flags then
                 row.name:SetFont(fontFile, appearance.fontSize, flags)
+                row.zone:SetFont(fontFile, appearance.fontSize, flags)
                 row.note:SetFont(fontFile, appearance.fontSize, flags)
                 row.publicNote:SetFont(fontFile, appearance.fontSize, flags)
                 row.level:SetFont(fontFile, appearance.fontSize, flags)
@@ -161,6 +219,13 @@ function ns.CreateRoster(appearance)
             end
             widestLevel = math.max(widestLevel, row.level:GetStringWidth())
             row.name:SetText((streaming or appearance.showFullNames) and member.fullName or member.name)
+            if member.zone ~= "" then
+                row.zone:SetText(member.zone)
+                widestZone = math.max(widestZone, math.ceil(row.zone:GetUnboundedStringWidth()))
+                row.zone:Show()
+            elseif row.zone:IsShown() then
+                row.zone:Hide()
+            end
             row.note:SetText(showOfficerNotes and member.note or "")
             row.publicNote:SetText(showNotes and member.publicNote or "")
             local officerWidth = showOfficerNotes and member.note ~= "" and math.min(math.ceil(row.note:GetUnboundedStringWidth()), 360) or 0
@@ -171,7 +236,6 @@ function ns.CreateRoster(appearance)
             widestNote = math.max(widestNote, noteWidth)
             widestOfficerNote = math.max(widestOfficerNote, officerWidth)
             local coords = member.classFile and CLASS_ICON_TCOORDS[member.classFile]
-            local iconSize = appearance.fontSize + 2
             row.icon:SetSize(iconSize, iconSize)
             if coords then
                 row.icon:SetTexCoord(unpack(coords))
@@ -180,7 +244,7 @@ function ns.CreateRoster(appearance)
 
             row:SetHeight(rowHeight)
             row:ClearAllPoints()
-            row:SetPoint("TOPLEFT", frame, "TOPLEFT", 10, -25 - topPadding - (index - 1) * rowHeight)
+            row:SetPoint("TOPLEFT", frame, "TOPLEFT", 10, -headerHeight - topPadding - (index - 1) * rowHeight)
             row:Show()
         end
         for index = visible + 1, #rows do
@@ -189,6 +253,7 @@ function ns.CreateRoster(appearance)
         end
 
         widestDetails = appearance.fontSize + 2 + 7 + widestName
+        if widestZone > 0 then widestDetails = widestDetails + 7 + widestZone end
         local noteX = widestDetails + 7
         if widestNote > 0 then widestDetails = widestDetails + 7 + widestNote end
         local officerX = widestDetails + 7
@@ -203,6 +268,7 @@ function ns.CreateRoster(appearance)
             local row = rows[index]
             row:SetWidth(panelWidth - 20)
             row.name:SetWidth(math.max(1, widestName))
+            if widestZone > 0 then row.zone:SetWidth(widestZone) end
             row.publicNote:ClearAllPoints(); row.publicNote:SetPoint("LEFT",row,"LEFT",noteX,0)
             row.publicNote:SetWidth(math.max(1,widestNote))
             row.note:ClearAllPoints(); row.note:SetPoint("LEFT",row,"LEFT",officerX,0)
@@ -317,7 +383,7 @@ function ns.CreateRoster(appearance)
         wipe(spare)
         wipe(nextIndices)
         for i = 1, total do
-            local name, _, _, level, _, _, public, officer, online, _, class,
+            local name, _, _, level, _, zone, public, officer, online, _, class,
                 _, _, mobile, _, _, guid = GetGuildRosterInfo(i)
             if issecretvalue(name) or issecretvalue(online) then
                 incomplete = true
@@ -328,17 +394,19 @@ function ns.CreateRoster(appearance)
                 if issecretvalue(guid) then guid = nil end
                 if issecretvalue(level) then level = nil end
                 if issecretvalue(class) then class = nil end
+                if not appearance.showZone or issecretvalue(zone) then zone = nil end
                 if appearance.streamerMode or not appearance.showNotes or issecretvalue(public) then public = nil end
                 if not officerAccess or not appearance.showOfficerNotes or issecretvalue(officer) then officer = nil end
                 count = count + 1
                 local member = cache[name]
                 if not member or member.guid ~= guid or member.level ~= level or member.classFile ~= class
-                    or member.rawPublic ~= public or member.rawOfficer ~= officer then
+                    or member.rawZone ~= zone or member.rawPublic ~= public or member.rawOfficer ~= officer then
                     changed = true
                     member = {
                         actionName = name, fullName = clean(name), sortName = name:lower(),
                         name = clean(name:match("^[^%s%-]+") or name),
                         guid = guid, level = level, classFile = class,
+                        rawZone = zone, zone = clean(zone),
                         rawPublic = public, rawOfficer = officer, publicNote = clean(public), note = clean(officer),
                     }
                 end
@@ -369,9 +437,10 @@ function ns.CreateRoster(appearance)
 
     ns.SetupGuildActions(module)
     function module.Style(key)
+        if not key or key == "showTabard" or key == "showGuildName" then refreshHeader() end
         frame:SetBackdropColor(.04, .035, .025, 1 - appearance.transparency / 100)
         if key == "growFrom" then savePosition() end
-        if key == "showNotes" or key == "showOfficerNotes" or key == "streamerMode" then
+        if key == "showZone" or key == "showNotes" or key == "showOfficerNotes" or key == "streamerMode" then
             clearRoster("Loading guild roster...")
             update(true)
         else
@@ -399,6 +468,11 @@ function ns.CreateRoster(appearance)
             local guildID = C_Club.GetGuildClubId()
             if not issecretvalue(clubID) and not issecretvalue(guildID)
                 and clubID and guildID and clubID ~= guildID then return end
+        end
+        if event == "PLAYER_GUILD_UPDATE" or event == "PLAYER_ENTERING_WORLD"
+            or (event == "GUILD_ROSTER_UPDATE" and ((appearance.showGuildName and guildName == "")
+                or (appearance.showTabard and (not shield or not shield:IsShown())))) then
+            if refreshHeader() then RenderRoster() end
         end
         if event == "PLAYER_GUILD_UPDATE" or event == "PLAYER_ENTERING_WORLD" then
             if event == "PLAYER_GUILD_UPDATE" then clearRoster("Loading guild roster...") end

@@ -5,15 +5,23 @@ local db, roster
 local corners = { "Top left", "Top right", "Bottom left", "Bottom right" }
 local controls = {
     { "enabled", "Enabled", true, "Show the roster. Use /melotechguildonline to toggle gamepad focus." },
-    { "fontSize", "Font size", 13, "Set member text size.", 9, 24 },
+    "Header",
+    { "showTabard", "Show guild tabard", true, "Show your guild shield in the roster header." },
+    { "showGuildName", "Show guild name", true, "Show your guild name in the roster header." },
+    { "showOnlineCount", "Show online count", true, "Show the number of guild members online in brackets." },
+    "Members",
+    { "showFullNames", "Show full names", false, "Include last names." },
+    { "showZone", "Show zone", false, "Show each member's current zone after their name." },
+    { "showNotes", "Show notes", false, "Display public notes in the roster." },
+    { "showOfficerNotes", "Show officer notes", true, "Display officer notes when permitted." },
+    { "streamerMode", "Streamer mode", false, "Hide notes in the roster and member info and use full names." },
+    "Panel",
     { "boxWidth", "Minimum width", 272, "Allow room for names and notes.", 70, 700 },
     { "boxHeight", "Minimum height", 57, "The roster expands as members come online.", 20, 400 },
     { "transparency", "Background transparency (%)", 43, "Adjust the roster background.", 0, 100 },
     { "growFrom", "Grow from", 4, "Keep this corner fixed as the roster changes size.", 1, #corners, corners },
-    { "showFullNames", "Show full names", false, "Include last names." },
-    { "showNotes", "Show notes", false, "Display public notes in the roster." },
-    { "showOfficerNotes", "Show officer notes", true, "Display officer notes when permitted." },
-    { "streamerMode", "Streamer mode", false, "Hide notes in the roster and member info and use full names." },
+    "Font",
+    { "fontSize", "Font size", 13, "Set member text size.", 9, 24 },
 }
 
 function ns.IsEnabled()
@@ -189,7 +197,7 @@ local function toggleMacro(button)
     updateMacroButton(button)
 end
 
-local function addMacroButton(category, layout)
+local function addMacroButton(category)
     local header = "|T" .. macroIcon .. ":24:24|t  " .. macroName .. "\n\n"
     local function tip()
         if macroLabel() == "Remove Macro" then
@@ -199,11 +207,21 @@ local function addMacroButton(category, layout)
         return header .. "Bind the Guild Online macro to a gamepad button to focus the guild panel.\n\n"
             .. "Prefer to make your own macro? Put this command on a line by itself.\n\n" .. command
     end
-    layout = layout or SettingsPanel:GetLayout(category)
-    -- An empty row label uses the native standalone button placement.
     local row = CreateSettingsButtonInitializer("", macroLabel, toggleMacro, tip,
         false, nil, updateMacroButton, "UPDATE_MACROS")
-    layout:AddInitializer(row)
+    Settings.RegisterInitializer(category, row)
+
+    -- Blizzard's plain label row has no input scripts. Restore its defaults on reuse.
+    local help = Settings.CreateElementInitializer("SettingsAddOnDisabledLabelTemplate", {})
+    function help:InitFrame(frame)
+        frame.Text:SetFontObject(GameFontHighlight)
+        frame.Text:SetText("Manage the macro that focuses the guild panel from a gamepad button or action bar.")
+    end
+    function help:Resetter(frame)
+        frame.Text:SetFontObject(GameFontRed)
+        frame.Text:SetText(ADDON_DISABLED)
+    end
+    Settings.RegisterInitializer(category, help)
 end
 
 -- Local textures can get a different negative file ID each session.
@@ -236,12 +254,30 @@ loader:SetScript("OnEvent", function(self, _, name)
     -- Older offsets were always relative to the right edge.
     if db.growFrom == nil then db.growFrom = db.growUp == false and 2 or 4 end
     db.growUp = nil
-    local category, layout = Settings.RegisterVerticalLayoutCategory("Melotech Guild Online")
-    for _, spec in ipairs(controls) do
-        addControl(category, spec)
-        if spec[1] == "enabled" then addMacroButton(category, layout) end
+    local root = Settings.RegisterVerticalLayoutCategory("Melotech Guild Online")
+    local button = CreateSecureDelegate and CreateSecureDelegate(CreateSettingsButtonInitializer)
+        or CreateSettingsButtonInitializer
+    local function section(title)
+        local page = Settings.RegisterVerticalLayoutSubcategory(root, title)
+        local function open()
+            if InCombatLockdown() then return end
+            if C_SettingsUtil and C_SettingsUtil.OpenSettingsPanel and securecallfunction then
+                securecallfunction(C_SettingsUtil.OpenSettingsPanel, page:GetID())
+            end
+        end
+        Settings.RegisterInitializer(root, button(title, OPEN or "Open", open, nil, false))
+        return page
     end
-    Settings.RegisterAddOnCategory(category)
+    local page = root
+    for _, spec in ipairs(controls) do
+        if type(spec) == "string" then
+            page = section(spec)
+        else
+            addControl(page, spec)
+        end
+    end
+    addMacroButton(section("Macro"))
+    Settings.RegisterAddOnCategory(root)
 
     SLASH_MELOTECHGUILDONLINE1 = command
     SlashCmdList.MELOTECHGUILDONLINE = function()
