@@ -80,7 +80,8 @@ function methods:GetFont() return self.fontFile,self.fontSize,self.fontFlags end
 function methods:GetStringWidth() return 40 end
 methods.GetUnboundedStringWidth = methods.GetStringWidth
 function methods:GetStringHeight() return 14 end
-methods.GetHeight = methods.GetStringHeight
+function methods:SetHeight(h) self.h=h end
+function methods:GetHeight() return self.h or 14 end
 methods.GetFrameLevel = methods.GetStringHeight
 methods.CreateFontString = frame
 methods.CreateTexture = frame
@@ -347,7 +348,7 @@ local env = {
             assert(cat==(label=="Enabled" and category or label=="Font size" and pages.Font
                 or kind=="number" and pages.Panel or (label=="Show guild name" or label=="Show guild tabard"
                 or label=="Show online count") and pages.Header or pages.Members) and type(default)==kind and key:find(name,1,true)==1)
-            settings[label]={get=get,set=set,label=label}
+            settings[label]={get=get,set=set,label=label,id=key}
             return settings[label]
         end,
         CreateCheckbox=function(_, s)
@@ -380,7 +381,7 @@ local env = {
     GetGuildRosterInfo=function(i)
         local m=data[i]
         if not m then return end
-        return m[1],nil,nil,m[2],"Mage",m.zone or "Town","Public","Officer",not m[4],nil,"MAGE",
+        return m[1],nil,nil,m[2],"Mage",m.zone or "Town",m.public or "Public",m.officer or "Officer",not m[4],nil,"MAGE",
             nil,nil,m[3],nil,nil,m[1]
     end,
     C_Club={GetGuildClubId=function() return 1 end},
@@ -452,7 +453,7 @@ local function boot()
     fire("ADDON_LOADED",name)
     assert(checks.Enabled,"Expected one registered checkbox")
     assert(table.concat(form,",")=="Enabled,Header,Show guild tabard,Show guild name,Show online count,"
-        .."Members,Show full names,Show zone,Show notes,Show officer notes,Streamer mode,"
+        .."Members,Show full names,Show zone,Show notes,Show officer notes,"
         .."Panel,Minimum width,Minimum height,Background transparency (%),Grow from,Font,Font size,Macro,Macro action,Macro help")
     local previous=combat
     for title,page in pairs(pages) do
@@ -551,6 +552,14 @@ local function checkExternalFocus(window)
     guard(env, "SecureHandlerExecute RegisterStateDriver UnregisterStateDriver")
     guard(env, "SmartNavigation_AddJumpNavigationOverride SmartNavigation_ClearJumpNavigationOverridesInDirection SmartNavigation_RegisterOutgoingDirNavCallback")
     if window=="Options" and writes==0 then macroCheck() end
+    for _,label in ipairs({"Show notes","Show officer notes","Show full names"}) do
+        local control=settings[label]
+        local original=control.get()
+        local before=draws
+        control.set(original); control.set(nil)
+        assert(draws==before)
+        control.set(not original); control.set(original)
+    end
     do
         local label = "Grow from"
         local control = settings[label]
@@ -667,9 +676,9 @@ do
     zone.set(false)
     assert(not rows[1].zone.shown)
 end
-settings["Streamer mode"].set(true)
-assert(rows[1].name.text=="Ada-Realm" and not rows[1].note.shown)
-settings["Streamer mode"].set(false)
+settings["Show full names"].set(true)
+assert(rows[1].name.text=="Ada-Realm" and rows[1].note.shown)
+settings["Show full names"].set(false)
 env.C_GuildInfo.CanViewOfficerNote=no
 fire("GROUP_ROSTER_UPDATE"); flush()
 assert(not rows[1].note.shown)
@@ -770,6 +779,8 @@ checkExternalFocus("Options")
 assert(menu.shown)
 menu.view.scripts.OnClick()
 assert(module.memberDetails.shown)
+checkExternalFocus("Options")
+assert(menu.shown and module.memberDetails.shown)
 menu.group.scripts.OnClick()
 assert(invited=="Bob" and not menu.shown)
 module.actions.Select(rows[3])
@@ -853,3 +864,87 @@ macros[4]=macros[1]; enabledLogin(); macros[4]=nil
 macros[1][3]="/wave"; enabledLogin()
 assert(repairs==1 and saved.createdMacroIcon==-2333)
 print("Macro icon restart simulations passed")
+
+-- Drive the registered native setters while Info stays open, then reload each
+-- saved combination in a fresh addon namespace. Never change a name via notes.
+do
+    guild,party,combat=true,false,false
+    data={{"Ada-Realm",30}}
+    wipe(macros)
+    local function verify(full,public,officer)
+        local row,info=module.rows[1],module.memberDetails
+        assert(module.memberMenu.shown and info.shown and module.infoClip.shown)
+        assert(row.name.text==(full and "Ada-Realm" or "Ada"))
+        assert(module.frame.w==math.max(saved.boxWidth,138+(public and 47 or 0)+(officer and 47 or 0)))
+        assert(settings["Show full names"].get()==full)
+        local function check(cell,heading,label,visible,text)
+            assert(cell.shown==visible and heading.shown==visible and label.shown==visible)
+            assert(cell.text==(visible and text or "") and label.text==cell.text)
+        end
+        check(row.publicNote,info.noteHeading,info.note,public,"Public")
+        check(row.note,info.officerHeading,info.officer,officer,"Officer")
+        local expected=48+(public and 40 or 0)+(officer and 40 or 0)
+        assert(info.h==expected and module.infoClip.h==expected and not info.privacy)
+        if public then assert(info.noteHeading.point[3]==-44) end
+        if officer then assert(info.officerHeading.point[3]==(public and -84 or -44)) end
+    end
+    local function open()
+        module.actions.Select(module.rows[1])
+        module.memberMenu.view.scripts.OnClick()
+    end
+    saved.enabled=true
+    saved.boxWidth=70
+    saved.fontSize=13
+    saved.showZone=false
+    saved.showFullNames=false
+    saved.showNotes=true
+    saved.showOfficerNotes=false
+    saved.streamerMode=true
+    boot()
+    assert(saved.streamerMode==nil and not settings["Streamer mode"])
+    open()
+    verify(false,true,false)
+    for mask=0,7 do
+        local full,public,officer=mask>=4,mask%2==1,mask%4>=2
+        local names,notes,officers=settings["Show full names"],settings["Show notes"],settings["Show officer notes"]
+        assert(names.id==name.."_showFullNames" and notes.id==name.."_showNotes"
+            and officers.id==name.."_showOfficerNotes")
+        names.set(full)
+        local previousOfficer=officers.get()
+        notes.set(public)
+        verify(full,public,previousOfficer)
+        officers.set(officer)
+        verify(full,public,officer)
+        assert(saved.showFullNames==full and saved.showNotes==public and saved.showOfficerNotes==officer)
+        env.C_GuildInfo.CanViewOfficerNote=no
+        fire("GUILD_ROSTER_UPDATE"); flush()
+        verify(full,public,false)
+        env.C_GuildInfo.CanViewOfficerNote=yes
+        fire("GUILD_ROSTER_UPDATE"); flush()
+        verify(full,public,officer)
+        module.Stop()
+        saved.streamerMode=mask%2==0
+        boot()
+        assert(saved.streamerMode==nil and saved.enabled)
+        open()
+        verify(full,public,officer)
+    end
+    local getTotal=env.GetNumGuildMembers
+    env.GetNumGuildMembers=function() return 0 end
+    settings["Show officer notes"].set(false)
+    verify(true,true,false)
+    settings["Show notes"].set(false)
+    verify(true,false,false)
+    env.GetNumGuildMembers=getTotal
+    combat=true
+    settings["Show officer notes"].set(true)
+    verify(true,false,true)
+    settings["Show notes"].set(true)
+    verify(true,true,true)
+    combat=false
+    data[1].public,data[1].officer="",""
+    fire("GUILD_ROSTER_UPDATE"); flush()
+    verify(true,false,false)
+    settings.Enabled.set(false)
+    print("All 8 name and note combinations passed live, permissions and reload checks")
+end

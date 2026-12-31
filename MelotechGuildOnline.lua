@@ -12,9 +12,8 @@ local controls = {
     "Members",
     { "showFullNames", "Show full names", false, "Include last names." },
     { "showZone", "Show zone", false, "Show each member's current zone after their name." },
-    { "showNotes", "Show notes", false, "Display public notes in the roster." },
-    { "showOfficerNotes", "Show officer notes", true, "Display officer notes when permitted." },
-    { "streamerMode", "Streamer mode", false, "Hide notes in the roster and member info and use full names." },
+    { "showNotes", "Show notes", false, "Show public notes in the roster and member info." },
+    { "showOfficerNotes", "Show officer notes", true, "Show officer notes in the roster and member info when permitted." },
     "Panel",
     { "boxWidth", "Minimum width", 272, "Allow room for names and notes.", 70, 700 },
     { "boxHeight", "Minimum height", 57, "The roster expands as members come online.", 20, 400 },
@@ -249,6 +248,7 @@ loader:SetScript("OnEvent", function(self, _, name)
     self:SetScript("OnEvent", nil)
     if type(MelotechGuildOnlineDB) ~= "table" then MelotechGuildOnlineDB = {} end
     db = MelotechGuildOnlineDB
+    db.streamerMode = nil
     db.blockedCall = nil
     db.dropdownProbe = nil
     -- Older offsets were always relative to the right edge.

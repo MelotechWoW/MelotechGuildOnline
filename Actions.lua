@@ -94,10 +94,9 @@ function ns.SetupGuildActions(module)
         if i then
             local full,rank,_,level,class,zone,note,officer,online,_,_,_,_,mobile,_,_,guid=GetGuildRosterInfo(i)
             if not issecretvalue(full) and full==name then
-                local permission=(C_GuildInfo and C_GuildInfo.CanViewOfficerNote) or CanViewOfficerNote
                 return {name=full,rank=Text(rank),level=module.MemberLevel(guid, level),
-                    class=Text(class),zone=Text(zone),note=Text(note),
-                    officer=permission and permission() and Text(officer) or nil,
+                    class=Text(class),zone=Text(zone),note=module.db.showNotes and Text(note) or "",
+                    officer=module.ShowOfficerNotes() and Text(officer) or "",
                     online=not issecretvalue(online) and online and not (not issecretvalue(mobile) and mobile),
                     guid=not issecretvalue(guid) and guid or nil}
             end
@@ -206,33 +205,22 @@ function ns.SetupGuildActions(module)
         if not member or not member.online then details:Hide(); return end
         details.summary:SetText((member.level and ("Level "..member.level.." ") or "")..member.class)
         details.location:SetText(member.zone~="" and member.zone or "Location unavailable")
-        local private=module.db.streamerMode
-        details.note:SetText(private and "Hidden in Streamer Mode" or (member.note~="" and member.note or "No public note."))
-        details.officer:SetText(private and "Hidden in Streamer Mode" or (member.officer==nil and "You do not have permission to view officer notes." or
-            (member.officer~="" and member.officer or "No officer note.")))
-        local public=not private and member.note~=""
-        local officer=not private and member.officer~=nil and member.officer~=""
-        details.note:SetShown(public); details.noteHeading:SetShown(public)
-        details.officer:SetShown(officer); details.officerHeading:SetShown(officer)
-        details.privacy:SetShown(private)
-        if not InCombatLockdown() then
-            local width=menuWidth
-            details:SetWidth(width)
-            for _,label in ipairs({details.title,details.summary,details.location,details.noteHeading,details.note,details.officerHeading,details.officer,details.privacy}) do
-                label:SetWidth(width-24)
-            end
-            local y=44
-            local function Note(heading,label)
-                heading:ClearAllPoints(); heading:SetPoint("TOPLEFT",12,-y)
-                label:ClearAllPoints(); label:SetPoint("TOPLEFT",12,-y-14)
-                y=y+14+math.ceil(label:GetStringHeight())+12
-            end
-            if public then Note(details.noteHeading,details.note) end
-            if officer then Note(details.officerHeading,details.officer) end
-            if private then y=y+28 end
-            details:SetHeight(y+4)
-            infoClip:SetSize(width,details:GetHeight())
+        -- Only the read-only info frames resize. Leave the gamepad dialog and focus alone.
+        local y=44
+        local function Note(heading,label,text)
+            local visible=text~=""
+            heading:SetShown(visible)
+            label:SetText(text)
+            label:SetShown(visible)
+            if not visible then return end
+            heading:ClearAllPoints(); heading:SetPoint("TOPLEFT",12,-y)
+            label:ClearAllPoints(); label:SetPoint("TOPLEFT",12,-y-14)
+            y=y+14+math.ceil(label:GetStringHeight())+12
         end
+        Note(details.noteHeading,details.note,member.note)
+        Note(details.officerHeading,details.officer,member.officer)
+        details:SetHeight(y+4)
+        infoClip:SetSize(menuWidth,y+4)
     end
     local function ShowDetails(name)
         if InCombatLockdown() or not Resolve(name) then return end
@@ -256,7 +244,9 @@ function ns.SetupGuildActions(module)
             details.note=Label(details,"",12,-78,222,12)
             details.officerHeading=Label(details,"Officer note",12,-104,222,9,{.72,.67,.56})
             details.officer=Label(details,"",12,-118,222,12)
-            details.privacy=Label(details,"Notes hidden in Streamer Mode",12,-44,222,10,{.72,.67,.56})
+            for _,label in ipairs({details.summary,details.location,details.noteHeading,details.note,details.officerHeading,details.officer}) do
+                label:SetWidth(menuWidth-24)
+            end
             local reveal=details:CreateAnimationGroup()
             details.reveal=reveal
             local fade=reveal:CreateAnimation("Alpha")

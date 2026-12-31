@@ -155,11 +155,17 @@ function ns.CreateRoster(appearance)
         return row
     end
 
+    function module.ShowOfficerNotes()
+        if not appearance.showOfficerNotes then return false end
+        local canView = C_GuildInfo.CanViewOfficerNote or CanViewOfficerNote
+        local allowed = canView and canView()
+        return not issecretvalue(allowed) and allowed == true
+    end
+
     local function RenderRoster()
         module.actions.BeforeRender()
-        local streaming=appearance.streamerMode
-        local showNotes=appearance.showNotes and not streaming
-        local showOfficerNotes=appearance.showOfficerNotes and not streaming
+        local showNotes = appearance.showNotes
+        local showOfficerNotes = module.ShowOfficerNotes()
         local count = #members
         local visible = math.min(count, maxRows)
         offset = Clamp(offset, 0, math.max(0, count - maxRows))
@@ -218,7 +224,7 @@ function ns.CreateRoster(appearance)
                 lastPartyIndex = offset + index
             end
             widestLevel = math.max(widestLevel, row.level:GetStringWidth())
-            row.name:SetText((streaming or appearance.showFullNames) and member.fullName or member.name)
+            row.name:SetText(appearance.showFullNames and member.fullName or member.name)
             if member.zone ~= "" then
                 row.zone:SetText(member.zone)
                 widestZone = math.max(widestZone, math.ceil(row.zone:GetUnboundedStringWidth()))
@@ -328,10 +334,6 @@ function ns.CreateRoster(appearance)
     end
 
     local incomplete
-    local function canReadOfficerNotes()
-        local canView = C_GuildInfo.CanViewOfficerNote or CanViewOfficerNote
-        return not appearance.streamerMode and canView and canView() or false
-    end
 
     -- Party changes affect order and highlighting, not guild membership.
     local function refreshParty(force)
@@ -385,7 +387,8 @@ function ns.CreateRoster(appearance)
         incomplete = false
         local total = GetNumGuildMembers()
         if issecretvalue(total) or type(total) ~= "number" or total == 0 then
-            if #members == 0 then clearRoster("Loading guild roster...") end
+            if #members == 0 then clearRoster("Loading guild roster...")
+            elseif force or (lastOfficerAccess and not module.ShowOfficerNotes()) then RenderRoster() end
             if not retry then
                 retry = C_Timer.NewTimer(10, function()
                     retry = nil
@@ -398,7 +401,7 @@ function ns.CreateRoster(appearance)
         if retry then retry:Cancel(); retry = nil end
         local player = UnitGUID("player")
         if issecretvalue(player) then player = nil end
-        local officerAccess = canReadOfficerNotes()
+        local officerAccess = module.ShowOfficerNotes()
         local count, changed = 0, force or status ~= nil
         wipe(spare)
         wipe(nextIndices)
@@ -407,7 +410,7 @@ function ns.CreateRoster(appearance)
                 _, _, mobile, _, _, guid = GetGuildRosterInfo(i)
             if issecretvalue(name) or issecretvalue(online) then
                 incomplete = true
-                if not officerAccess and appearance.showOfficerNotes then clearRoster("Loading guild roster...") end
+                if force or (lastOfficerAccess and not officerAccess) then RenderRoster() end
                 return
             end
             if type(name) == "string" and online and (issecretvalue(mobile) or not mobile) then
@@ -416,8 +419,8 @@ function ns.CreateRoster(appearance)
                 if player and guid == player then level = playerLevel() or level end
                 if issecretvalue(class) then class = nil end
                 if not appearance.showZone or issecretvalue(zone) then zone = nil end
-                if appearance.streamerMode or not appearance.showNotes or issecretvalue(public) then public = nil end
-                if not officerAccess or not appearance.showOfficerNotes or issecretvalue(officer) then officer = nil end
+                if not appearance.showNotes or issecretvalue(public) then public = nil end
+                if not officerAccess or issecretvalue(officer) then officer = nil end
                 count = count + 1
                 local member = cache[name]
                 if not member or member.guid ~= guid or member.level ~= level or member.classFile ~= class
@@ -461,8 +464,8 @@ function ns.CreateRoster(appearance)
         if not key or key == "showTabard" or key == "showGuildName" then refreshHeader() end
         frame:SetBackdropColor(.04, .035, .025, 1 - appearance.transparency / 100)
         if key == "growFrom" then savePosition() end
-        if key == "showZone" or key == "showNotes" or key == "showOfficerNotes" or key == "streamerMode" then
-            clearRoster("Loading guild roster...")
+        if key == "showZone" or key == "showNotes" or key == "showOfficerNotes" then
+            -- Keep the current member selected while the same roster is refreshed.
             update(true)
         else
             RenderRoster()
@@ -473,7 +476,7 @@ function ns.CreateRoster(appearance)
         pending = nil
         local full, reset = guildDirty, resetOffset
         guildDirty, resetOffset = false, false
-        if full or status or incomplete or retry or not IsInGuild() or canReadOfficerNotes() ~= lastOfficerAccess then
+        if full or status or incomplete or retry or not IsInGuild() or module.ShowOfficerNotes() ~= lastOfficerAccess then
             update(reset)
         else
             refreshParty(reset)
