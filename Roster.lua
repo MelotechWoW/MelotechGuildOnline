@@ -357,6 +357,24 @@ function ns.CreateRoster(appearance)
         RenderRoster()
     end
 
+    -- PLAYER_LEVEL_UP can precede both UnitLevel and the guild roster refresh.
+    local pendingLevel
+    local function playerLevel()
+        local level = UnitLevel("player")
+        if issecretvalue(level) or not level or level < 1 then return pendingLevel end
+        if pendingLevel and level < pendingLevel then return pendingLevel end
+        pendingLevel = nil
+        return level
+    end
+
+    function module.MemberLevel(guid, fallback)
+        if issecretvalue(fallback) then fallback = nil end
+        if issecretvalue(guid) or not guid then return fallback end
+        local player = UnitGUID("player")
+        if not issecretvalue(player) and player == guid then return playerLevel() or fallback end
+        return fallback
+    end
+
     local lastOfficerAccess
     local function update(force)
         if not IsInGuild() then
@@ -378,6 +396,8 @@ function ns.CreateRoster(appearance)
             return
         end
         if retry then retry:Cancel(); retry = nil end
+        local player = UnitGUID("player")
+        if issecretvalue(player) then player = nil end
         local officerAccess = canReadOfficerNotes()
         local count, changed = 0, force or status ~= nil
         wipe(spare)
@@ -393,6 +413,7 @@ function ns.CreateRoster(appearance)
             if type(name) == "string" and online and (issecretvalue(mobile) or not mobile) then
                 if issecretvalue(guid) then guid = nil end
                 if issecretvalue(level) then level = nil end
+                if player and guid == player then level = playerLevel() or level end
                 if issecretvalue(class) then class = nil end
                 if not appearance.showZone or issecretvalue(zone) then zone = nil end
                 if appearance.streamerMode or not appearance.showNotes or issecretvalue(public) then public = nil end
@@ -458,7 +479,26 @@ function ns.CreateRoster(appearance)
             refreshParty(reset)
         end
     end
-    local function onEvent(_, event, clubID)
+    local function onEvent(_, event, value)
+        if event == "PLAYER_LEVEL_UP" then
+            local level = value
+            if issecretvalue(level) or type(level) ~= "number" or level < 1 then return end
+            pendingLevel = level
+            local player = UnitGUID("player")
+            if issecretvalue(player) or not player then return end
+            for _, member in ipairs(members) do
+                if member.guid == player then
+                    if member.level ~= level then
+                        member.level = level
+                        table.sort(members, compare)
+                        RenderRoster()
+                    end
+                    break
+                end
+            end
+            return
+        end
+        local clubID = value
         if event == "PLAYER_REGEN_DISABLED" or event == "PLAYER_REGEN_ENABLED" then
             module.actions.Combat(event == "PLAYER_REGEN_DISABLED")
             if event == "PLAYER_REGEN_ENABLED" and incomplete then update(true) end
@@ -496,7 +536,7 @@ function ns.CreateRoster(appearance)
         frame:Show()
         frame:SetScript("OnEvent", onEvent)
         for _, event in ipairs({
-            "PLAYER_ENTERING_WORLD", "PLAYER_GUILD_UPDATE", "GUILD_ROSTER_UPDATE",
+            "PLAYER_LEVEL_UP", "PLAYER_ENTERING_WORLD", "PLAYER_GUILD_UPDATE", "GUILD_ROSTER_UPDATE",
             "GROUP_ROSTER_UPDATE", "CLUB_MEMBER_UPDATED", "CLUB_MEMBER_PRESENCE_UPDATED",
             "CLUB_MEMBER_ADDED", "CLUB_MEMBER_REMOVED", "CLUB_MEMBER_ROLE_UPDATED",
             "CLUB_MEMBERS_UPDATED", "CLUB_ADDED", "CLUB_REMOVED",

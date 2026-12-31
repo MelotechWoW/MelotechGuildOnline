@@ -95,7 +95,7 @@ function ns.SetupGuildActions(module)
             local full,rank,_,level,class,zone,note,officer,online,_,_,_,_,mobile,_,_,guid=GetGuildRosterInfo(i)
             if not issecretvalue(full) and full==name then
                 local permission=(C_GuildInfo and C_GuildInfo.CanViewOfficerNote) or CanViewOfficerNote
-                return {name=full,rank=Text(rank),level=not issecretvalue(level) and level or nil,
+                return {name=full,rank=Text(rank),level=module.MemberLevel(guid, level),
                     class=Text(class),zone=Text(zone),note=Text(note),
                     officer=permission and permission() and Text(officer) or nil,
                     online=not issecretvalue(online) and online and not (not issecretvalue(mobile) and mobile),

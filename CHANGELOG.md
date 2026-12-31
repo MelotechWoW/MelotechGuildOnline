@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.1
+
+Fixed an issue where your previous level could still appear in the guild roster and member details after you leveled up.
+
 ## 1.2.0
 
 The roster now shows your guild shield, guild name and online count together. Use **Header** to hide any of them. Hide all three to give the full panel to the member list.

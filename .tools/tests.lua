@@ -386,6 +386,7 @@ local env = {
     C_Club={GetGuildClubId=function() return 1 end},
     C_GuildInfo={GetGuildTabardInfo=function() return {emblemFileID=design} end, GuildRoster=function() requests=requests+1 end, CanViewOfficerNote=yes},
     IsInGroup=function() return party end, IsInRaid=no,
+    UnitLevel=function() return data[1][2] end,
     UnitGUID=function(unit) return unit=="player" and "Ada-Realm" or "Zed" end,
     GetNumSubgroupMembers=function() return party and 1 or 0 end,
     C_PartyInfo={CanInvite=yes, InviteUnit=function(member) invited=member end},
@@ -502,6 +503,25 @@ do
     party=false
     fire("GROUP_ROSTER_UPDATE"); flush()
     assert(scans==initial+4 and not rows[1].member.inParty)
+end
+do
+    local original=env.UnitLevel
+    env.UnitLevel=function() return 55 end
+    fire("GUILD_ROSTER_UPDATE"); flush()
+    assert(rows[3].level.text==55)
+    data[1][2]=55
+    local beforeLevel=scans
+    fire("PLAYER_LEVEL_UP",56)
+    assert(scans==beforeLevel and rows[3].level.text==56)
+    fire("GUILD_ROSTER_UPDATE"); flush()
+    assert(rows[3].level.text==56 and module.MemberLevel("Ada-Realm",55)==56)
+    assert(module.MemberLevel("Bob",60)==60)
+    env.UnitLevel=function() return 61 end
+    fire("GUILD_ROSTER_UPDATE"); flush()
+    assert(rows[1].name.text=="Ada" and rows[1].level.text==61)
+    data[1][2]=30
+    env.UnitLevel=original
+    fire("GUILD_ROSTER_UPDATE"); flush()
 end
 -- Verify addon callbacks while a native window owns focus. This cannot
 -- simulate Blizzard's protected execution or its internal Back handler.
