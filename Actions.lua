@@ -150,6 +150,20 @@ function ns.SetupGuildActions(module)
             return "remove","Only the group leader or an assistant can remove members."
         end
         if not member.online then return "invite","This member is offline." end
+        if IsInGroup() and not IsInRaid() and not (UnitIsGroupLeader and UnitIsGroupLeader("player")) then
+            local inviteType=GetDisplayedInviteType and GetDisplayedInviteType(member.guid)
+            if inviteType=="SUGGEST_INVITE" or (not GetDisplayedInviteType and C_PartyInfo and C_PartyInfo.InviteUnit
+                and not (UnitIsGroupAssistant and UnitIsGroupAssistant("player")) and not (C_PartyInfo.CanInvite and C_PartyInfo.CanInvite())) then
+                if (LE_PARTY_CATEGORY_INSTANCE and IsInGroup(LE_PARTY_CATEGORY_INSTANCE)) or
+                    (C_PartyInfo and C_PartyInfo.ChallengeModeRestrictionsActive and C_PartyInfo.ChallengeModeRestrictionsActive()) then
+                    return "suggest","This group does not allow invite suggestions."
+                end
+                if C_PartyInfo and C_PartyInfo.IsPartyFull and C_PartyInfo.IsPartyFull() then
+                    return "suggest",ERR_GROUP_FULL or "The party is full."
+                end
+                return "suggest"
+            end
+        end
         local canInvite=C_PartyInfo and C_PartyInfo.CanInvite
         local allowed=canInvite and canInvite() or (not canInvite and (not IsInGroup() or
             (UnitIsGroupLeader and UnitIsGroupLeader("player")) or (UnitIsGroupAssistant and UnitIsGroupAssistant("player"))))
@@ -278,7 +292,8 @@ function ns.SetupGuildActions(module)
         if menu.kind~=kind then menu.confirm=false end
         menu.kind=kind
         menu.group:SetText(kind=="leave" and (menu.confirm and "Confirm Leave Group" or "Leave Group") or
-            (kind=="remove" and (IsInRaid() and "Remove from Raid" or "Remove from Party") or "Invite to Group"))
+            (kind=="remove" and (IsInRaid() and "Remove from Raid" or "Remove from Party") or
+            (kind=="suggest" and (SUGGEST_INVITE or "Suggest Invite") or "Invite to Group")))
         menu.view:SetText("Info")
         menu.group:SetShown(kind~=nil)
         menu.group:SetEnabled(kind~=nil and reason==nil)
@@ -347,7 +362,7 @@ function ns.SetupGuildActions(module)
                 local kind,reason=GroupAction(member)
                 if reason or not kind or kind~=menu.kind then menu.confirm=false; RefreshMenu(); return end
                 if kind=="leave" and not menu.confirm then menu.confirm=true; RefreshMenu(); return end
-                if kind=="invite" then
+                if kind=="invite" or kind=="suggest" then
                     local invite=(C_PartyInfo and C_PartyInfo.InviteUnit) or InviteUnit
                     if invite then invite(member.name) end
                 elseif kind=="remove" then

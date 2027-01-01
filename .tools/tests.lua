@@ -783,6 +783,35 @@ checkExternalFocus("Options")
 assert(menu.shown and module.memberDetails.shown)
 menu.group.scripts.OnClick()
 assert(invited=="Bob" and not menu.shown)
+invited=nil
+party=true
+env.C_PartyInfo.CanInvite=no
+rawset(env,"GetDisplayedInviteType",function(guid) assert(guid=="Bob"); return "SUGGEST_INVITE" end)
+module.actions.Select(rows[3])
+assert(menu.kind=="suggest" and menu.group.text=="Suggest Invite")
+env.C_PartyInfo.IsPartyFull=yes
+menu.group.scripts.OnClick()
+assert(menu.shown and not invited and menu.reason.shown)
+env.C_PartyInfo.IsPartyFull=no
+rawset(env,"UnitIsGroupLeader",yes)
+env.C_PartyInfo.CanInvite=yes
+menu.group.scripts.OnClick()
+assert(menu.shown and menu.kind=="invite" and not invited)
+env.UnitIsGroupLeader=no
+env.C_PartyInfo.CanInvite=no
+menu.group.scripts.OnClick()
+assert(menu.shown and menu.kind=="suggest" and not invited)
+menu.group.scripts.OnClick()
+assert(invited=="Bob" and not menu.shown)
+env.GetDisplayedInviteType=nil
+invited=nil
+module.actions.Select(rows[3])
+assert(menu.kind=="suggest")
+menu.group.scripts.OnClick()
+assert(invited=="Bob" and not menu.shown)
+env.UnitIsGroupLeader=nil
+env.C_PartyInfo.CanInvite=yes
+env.C_PartyInfo.IsPartyFull=nil
 module.actions.Select(rows[3])
 data[3][4]=true
 fire("GUILD_ROSTER_UPDATE"); flush()

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.0
+
+- Choose **Suggest Invite** from a guild member's menu to ask your party leader to invite them.
+
 ## 1.3.0
 
 If you used Streamer mode, review **Options > AddOns > Melotech Guild Online > Members** before sharing your screen. Streamer mode has been removed, and your saved name and note preferences now apply directly.
